@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <inspectable.h>
+#include <cstdint>
 
 // Verified WinRT IIDs and method signatures extracted from Apple Music
 // 1.7.3.57 (1.1795.14598.0) WinMD metadata.
