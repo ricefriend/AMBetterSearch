@@ -9,9 +9,13 @@ $wasRunning = [bool](Get-Process AppleMusic -ErrorAction SilentlyContinue | Wher
 $brokerProcs = @(Get-Process bettersearch-broker -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId })
 if ($brokerProcs.Count -gt 0) { $brokerProcs | Stop-Process -Force; $brokerProcs | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue }
 if ($wasRunning -and -not $NoRestart) {
-    $amProcs = @(Get-Process AppleMusic -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId })
-    $amProcs | Stop-Process -Force
-    $amProcs | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
+    foreach ($n in @('AppleMusic', 'AMPLibraryAgent')) {
+        $ps = @(Get-Process $n -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId })
+        if ($ps.Count -gt 0) {
+            $ps | Stop-Process -Force
+            $ps | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
+        }
+    }
 }
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $taskName = "AMBetterSearch-Companion-$sid"

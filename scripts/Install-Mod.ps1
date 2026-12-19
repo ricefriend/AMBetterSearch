@@ -11,7 +11,7 @@ if ($install -ne $expected) { throw "Unexpected install directory: $install" }
 
 $sessionId = (Get-Process -Id $PID).SessionId
 $wasRunning = [bool](Get-Process AppleMusic -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId })
-foreach ($name in @('bettersearch-broker', 'AppleMusic')) {
+foreach ($name in @('bettersearch-broker', 'AppleMusic', 'AMPLibraryAgent')) {
     $procs = @(Get-Process $name -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId })
     if ($procs.Count -gt 0) {
         $procs | Stop-Process -Force

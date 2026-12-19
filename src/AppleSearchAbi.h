@@ -1,9 +1,10 @@
 #pragma once
 
 #include <windows.h>
+#include <inspectable.h>
 
-// Verified WinRT IIDs extracted from Apple Music 1.7.3.57 (1.1795.14598.0) WinMD.
-// Phase 0 only queries these IIDs for diagnostics without invoking guessed vtable slots.
+// Verified WinRT IIDs and method signatures extracted from Apple Music
+// 1.7.3.57 (1.1795.14598.0) WinMD metadata.
 namespace ambs::abi::v173 {
 
 struct ProbeIid final {
@@ -28,6 +29,38 @@ inline constexpr ProbeIid kKnownInterfaces[] = {
     {L"ITracklistLockup",                    {0xF6AE2D20, 0x51FC, 0x5BB4, {0xAB, 0x42, 0x31, 0xD5, 0xAC, 0x27, 0x0A, 0x38}}},
     {L"IPlaylistDetailHeaderLockup",         {0x2C98267A, 0x52F0, 0x5491, {0x98, 0x52, 0x25, 0x88, 0x2F, 0x32, 0xB4, 0x22}}},
     {L"IContainerDetailHeaderLockup",        {0x3A056C43, 0x1A2C, 0x558C, {0xB5, 0x50, 0x89, 0xD6, 0x1D, 0x2A, 0x04, 0xAA}}},
+    {L"IComponentModel",                     {0x3CF6E1AE, 0x8043, 0x53F2, {0x97, 0xBB, 0xA7, 0x3F, 0xAE, 0xC1, 0xAC, 0x06}}},
+    {L"IComponentModelContainer",            {0xE4D9E42B, 0x143E, 0x55A3, {0xB1, 0x49, 0x34, 0x6A, 0x4A, 0xA1, 0xD6, 0xB4}}},
+    {L"IListSection",                        {0xEF0D6E2E, 0x8D70, 0x5D03, {0x9A, 0x7D, 0x9B, 0xFA, 0x6B, 0x3F, 0xEB, 0x87}}},
+};
+
+struct __declspec(uuid("881D53C3-6E2A-5F21-B415-FB35C23EE4FB")) IContentPage : ::IInspectable {
+    virtual HRESULT __stdcall get_ViewModel(void**) noexcept = 0;
+};
+
+struct __declspec(uuid("D202830E-DA3B-51A9-AD03-3DDE8EFC57AB")) IFilterAccessoryButton : ::IInspectable {
+    virtual HRESULT __stdcall get_FilterText(HSTRING*) noexcept = 0;
+    virtual HRESULT __stdcall put_FilterText(HSTRING) noexcept = 0;
+    virtual HRESULT __stdcall get_IsExpanded(bool*) noexcept = 0;
+    virtual HRESULT __stdcall put_IsExpanded(bool) noexcept = 0;
+    virtual HRESULT __stdcall get_FilterAction(void**) noexcept = 0;
+};
+
+struct __declspec(uuid("1CDE52B5-72AB-5D83-A458-9A05735828DC")) ITracklistColumns : ::IInspectable {
+    virtual HRESULT __stdcall get_Title(HSTRING*) noexcept = 0;
+    virtual HRESULT __stdcall get_Subtitle(HSTRING*) noexcept = 0;
+    virtual HRESULT __stdcall get_Tertiary(HSTRING*) noexcept = 0;
+    virtual HRESULT __stdcall get_HasContributors(bool*) noexcept = 0;
+    virtual HRESULT __stdcall get_HasReactions(bool*) noexcept = 0;
+};
+
+struct __declspec(uuid("BDA9F871-68C6-5DB4-A064-8163006F0FD0")) ITrackLockupBase : ::IInspectable {
+    virtual HRESULT __stdcall get_Duration(std::int64_t*) noexcept = 0;
+    virtual HRESULT __stdcall get_HasDuration(bool*) noexcept = 0;
+    virtual HRESULT __stdcall get_Columns(void**) noexcept = 0;
+    virtual HRESULT __stdcall put_Columns(void*) noexcept = 0;
+    virtual HRESULT __stdcall get_HasVideo(bool*) noexcept = 0;
+    virtual HRESULT __stdcall get_IsDisabled(bool*) noexcept = 0;
 };
 
 } // namespace ambs::abi::v173

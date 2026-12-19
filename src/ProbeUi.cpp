@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include <unknwn.h>
+#include <winstring.h>
 
 #ifdef GetCurrentTime
 #undef GetCurrentTime
@@ -25,7 +26,6 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
-#include <sstream>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -47,8 +47,8 @@ std::atomic<bool> g_stop{};
 Microsoft::UI::Dispatching::DispatcherQueue g_dispatcher{nullptr};
 Microsoft::UI::Dispatching::DispatcherQueueTimer g_timer{nullptr};
 std::unordered_set<std::uintptr_t> g_hookedTextBoxes;
-std::wstring g_lastPageSignature;
-std::wstring g_lastListSignature;
+std::unordered_set<std::uintptr_t> g_dumpedFilterPages;
+std::uint32_t g_lastFilterDumpCount{};
 
 constexpr std::uintmax_t kMaxLogBytes = 2u * 1024u * 1024u;
 
@@ -109,6 +109,15 @@ std::wstring ClassOf(const Windows::Foundation::IInspectable& obj) {
     }
 }
 
+std::wstring ReadHStringAndDelete(HSTRING hs) {
+    if (!hs) return {};
+    UINT32 len = 0;
+    PCWSTR raw = WindowsGetStringRawBuffer(hs, &len);
+    std::wstring out(raw ? raw : L"", len);
+    WindowsDeleteString(hs);
+    return out;
+}
+
 std::wstring ProbeKnownInterfaces(const Windows::Foundation::IInspectable& obj) {
     if (!obj) return L"";
     auto* raw = static_cast<::IUnknown*>(winrt::get_abi(obj));
@@ -125,63 +134,79 @@ std::wstring ProbeKnownInterfaces(const Windows::Foundation::IInspectable& obj) 
     return hits.empty() ? L"none" : hits;
 }
 
+std::wstring TryReadTrackColumns(const Windows::Foundation::IInspectable& item) {
+    if (!item) return {};
+    auto* raw = static_cast<::IUnknown*>(winrt::get_abi(item));
+    if (!raw) return {};
+    void* lockupPtr{};
+    if (FAILED(raw->QueryInterface(__uuidof(ambs::abi::v173::ITrackLockupBase), &lockupPtr)) || !lockupPtr) {
+        return {};
+    }
+    auto* lockup = static_cast<ambs::abi::v173::ITrackLockupBase*>(lockupPtr);
+    void* colsPtr{};
+    std::wstring result;
+    if (SUCCEEDED(lockup->get_Columns(&colsPtr)) && colsPtr) {
+        auto* colsUnk = static_cast<::IUnknown*>(colsPtr);
+        void* typedPtr{};
+        if (SUCCEEDED(colsUnk->QueryInterface(__uuidof(ambs::abi::v173::ITracklistColumns), &typedPtr)) && typedPtr) {
+            auto* cols = static_cast<ambs::abi::v173::ITracklistColumns*>(typedPtr);
+            HSTRING t{}, s{}, ter{};
+            std::wstring title = SUCCEEDED(cols->get_Title(&t)) ? ReadHStringAndDelete(t) : L"";
+            std::wstring sub = SUCCEEDED(cols->get_Subtitle(&s)) ? ReadHStringAndDelete(s) : L"";
+            std::wstring tert = SUCCEEDED(cols->get_Tertiary(&ter)) ? ReadHStringAndDelete(ter) : L"";
+            result = L"title=\"" + title + L"\" subtitle=\"" + sub + L"\" tertiary=\"" + tert + L"\"";
+            cols->Release();
+        }
+        colsUnk->Release();
+    }
+    lockup->Release();
+    return result;
+}
+
 std::wstring DescribeParentChain(const Xaml::DependencyObject& node) {
     std::wstring chain;
     auto cur = node;
-    for (int depth = 0; depth < 6 && cur; ++depth) {
+    for (int depth = 0; depth < 8 && cur; ++depth) {
         if (!chain.empty()) chain += L" <- ";
         chain += ClassOf(cur);
         if (auto fe = cur.try_as<Xaml::FrameworkElement>()) {
             const auto name = fe.Name();
-            if (!name.empty()) {
-                chain += L"[" + std::wstring(name) + L"]";
-            }
+            if (!name.empty()) chain += L"[" + std::wstring(name) + L"]";
         }
         cur = Media::VisualTreeHelper::GetParent(cur);
     }
     return chain;
 }
 
-void DescribeObject(const std::wstring& tag, const Windows::Foundation::IInspectable& obj) {
-    if (!obj) return;
-    std::wstring line = tag + L" class=" + ClassOf(obj) + L" qi=" + ProbeKnownInterfaces(obj);
-    if (auto fe = obj.try_as<Xaml::FrameworkElement>()) {
-        auto name = fe.Name();
-        if (!name.empty()) line += L" name=" + std::wstring(name);
-        auto aid = Automation::AutomationProperties::GetAutomationId(fe);
-        if (!aid.empty()) line += L" aid=" + std::wstring(aid);
-        if (auto dc = fe.DataContext()) {
-            line += L" dcClass=" + ClassOf(dc) + L" dcQi=" + ProbeKnownInterfaces(dc);
-        }
-    }
-    Log(line);
-}
-
-void InspectItemsSource(const std::wstring& label, const Windows::Foundation::IInspectable& source) {
+void InspectItemsSourceDeep(const std::wstring& prefix, const Windows::Foundation::IInspectable& source) {
     if (!source) {
-        Log(label + L" itemsSource=<null>");
+        Log(prefix + L" itemsSource=<null>");
         return;
     }
-    std::wstring msg = label + L" itemsSourceClass=" + ClassOf(source) +
-                       L" qi=" + ProbeKnownInterfaces(source);
+    std::wstring msg = prefix + L" class=" + ClassOf(source) + L" qi=" + ProbeKnownInterfaces(source);
     std::vector<Windows::Foundation::IInspectable> samples;
     std::uint32_t total = 0;
     bool gotCount = false;
 
-    if (auto vec = source.try_as<Collections::IVectorView<Windows::Foundation::IInspectable>>()) {
+    if (auto vec = source.try_as<Collections::IVector<Windows::Foundation::IInspectable>>()) {
         total = vec.Size();
         gotCount = true;
-        const std::uint32_t limit = std::min<std::uint32_t>(total, 5u);
-        for (std::uint32_t i = 0; i < limit; ++i) samples.push_back(vec.GetAt(i));
+        const std::uint32_t lim = std::min<std::uint32_t>(total, 3u);
+        for (std::uint32_t i = 0; i < lim; ++i) samples.push_back(vec.GetAt(i));
+    } else if (auto vv = source.try_as<Collections::IVectorView<Windows::Foundation::IInspectable>>()) {
+        total = vv.Size();
+        gotCount = true;
+        const std::uint32_t lim = std::min<std::uint32_t>(total, 3u);
+        for (std::uint32_t i = 0; i < lim; ++i) samples.push_back(vv.GetAt(i));
     } else if (auto cv = source.try_as<Xaml::Data::ICollectionView>()) {
         total = cv.Size();
         gotCount = true;
-        const std::uint32_t limit = std::min<std::uint32_t>(total, 5u);
-        for (std::uint32_t i = 0; i < limit; ++i) samples.push_back(cv.GetAt(i));
+        const std::uint32_t lim = std::min<std::uint32_t>(total, 3u);
+        for (std::uint32_t i = 0; i < lim; ++i) samples.push_back(cv.GetAt(i));
     } else if (auto iter = source.try_as<Collections::IIterable<Windows::Foundation::IInspectable>>()) {
         auto it = iter.First();
-        while (it.HasCurrent() && total < 2000u) {
-            if (samples.size() < 5) samples.push_back(it.Current());
+        while (it.HasCurrent() && total < 5000u) {
+            if (samples.size() < 3) samples.push_back(it.Current());
             ++total;
             it.MoveNext();
         }
@@ -191,135 +216,139 @@ void InspectItemsSource(const std::wstring& label, const Windows::Foundation::II
     Log(msg);
 
     for (std::size_t i = 0; i < samples.size(); ++i) {
-        DescribeObject(L"  sample[" + std::to_wstring(i) + L"]", samples[i]);
+        const auto& s = samples[i];
+        std::wstring line = prefix + L" sample[" + std::to_wstring(i) + L"] class=" + ClassOf(s) +
+                            L" qi=" + ProbeKnownInterfaces(s);
+        const auto cols = TryReadTrackColumns(s);
+        if (!cols.empty()) line += L" " + cols;
+        Log(line);
     }
 }
 
-void CollectVisibleText(const Xaml::DependencyObject& node, std::vector<std::wstring>& out, int depth = 0) {
-    if (!node || depth > 10 || out.size() >= 10) return;
-    if (auto tb = node.try_as<Controls::TextBlock>()) {
-        const auto text = tb.Text();
-        if (!text.empty()) out.push_back(std::wstring(text));
-    }
-    const int count = Media::VisualTreeHelper::GetChildrenCount(node);
-    for (int i = 0; i < count && out.size() < 10; ++i) {
-        CollectVisibleText(Media::VisualTreeHelper::GetChild(node, i), out, depth + 1);
-    }
-}
+void DumpContentPageSubtree(const Xaml::DependencyObject& node, int depth, int& loggedNodes) {
+    if (!node || depth > 120 || loggedNodes > 120) return;
 
-void WalkAndProbe(const Xaml::DependencyObject& node,
-                  std::vector<std::wstring>& pages,
-                  std::vector<std::wstring>& lists,
-                  int depth = 0) {
-    if (!node || depth > 48) return;
-
-    if (auto page = node.try_as<Controls::Page>()) {
-        std::wstring sig = ClassOf(page) + L" qi=" + ProbeKnownInterfaces(page);
-        if (auto dc = page.DataContext()) {
-            sig += L" dc=" + ClassOf(dc) + L" dcQi=" + ProbeKnownInterfaces(dc);
-        }
-        pages.push_back(sig);
-    }
-
-    if (auto tb = node.try_as<Controls::TextBox>()) {
-        const auto id = reinterpret_cast<std::uintptr_t>(winrt::get_abi(tb));
-        if (!g_hookedTextBoxes.contains(id)) {
-            g_hookedTextBoxes.insert(id);
-            std::wstring info = L"TEXTBOX found name=" + std::wstring(tb.Name()) +
-                                L" aid=" + std::wstring(Automation::AutomationProperties::GetAutomationId(tb)) +
-                                L" placeholder=" + std::wstring(tb.PlaceholderText()) +
-                                L" text=" + std::wstring(tb.Text()) +
-                                L" chain=[" + DescribeParentChain(tb) + L"]";
-            if (auto dc = tb.DataContext()) {
-                info += L" dc=" + ClassOf(dc) + L" dcQi=" + ProbeKnownInterfaces(dc);
-            }
-            Log(info);
-            tb.TextChanged([weak = make_weak(tb)](auto&&, auto&&) noexcept {
-                try {
-                    if (auto box = weak.get()) {
-                        const auto text = std::wstring(box.Text());
-                        const auto norm = ambs::NormalizeForSearch(text);
-                        Log(L"TEXTBOX TextChanged name=" + std::wstring(box.Name()) +
-                            L" placeholder=" + std::wstring(box.PlaceholderText()) +
-                            L" text=\"" + text + L"\" compact=\"" + norm.compact + L"\"");
-                    }
-                } catch (...) {}
-            });
-        }
-    }
+    const auto cls = ClassOf(node);
+    std::wstring name;
+    if (auto fe = node.try_as<Xaml::FrameworkElement>()) name = std::wstring(fe.Name());
 
     if (auto lv = node.try_as<Controls::ListViewBase>()) {
-        std::wstring sig = L"ListViewBase:" + ClassOf(lv) + L"[" + std::wstring(lv.Name()) + L"]";
-        sig += L" items=" + std::to_wstring(lv.Items().Size());
-        lists.push_back(sig);
-        if (lists.size() <= 8) {
-            const std::wstring key = sig + L"|" + g_lastPageSignature;
-            if (g_lastListSignature.find(key) == std::wstring::npos) {
-                Log(L"LIST " + sig + L" chain=[" + DescribeParentChain(lv) + L"]");
-                InspectItemsSource(L"  LV", lv.ItemsSource());
-                if (lv.Items().Size() > 0) {
-                    auto first = lv.Items().GetAt(0);
-                    DescribeObject(L"  lvItem[0]", first);
-                    if (auto container = lv.ContainerFromIndex(0).try_as<Xaml::DependencyObject>()) {
-                        std::vector<std::wstring> texts;
-                        CollectVisibleText(container, texts);
-                        std::wstring joined;
-                        for (const auto& t : texts) {
-                            if (!joined.empty()) joined += L" | ";
-                            joined += t;
-                        }
-                        Log(L"  lvRow[0] texts=" + joined);
-                    }
-                }
-            }
+        ++loggedNodes;
+        Log(L"  [CP d=" + std::to_wstring(depth) + L"] ListViewBase class=" + cls +
+            L" name=" + name + L" items=" + std::to_wstring(lv.Items().Size()));
+        InspectItemsSourceDeep(L"    LV", lv.ItemsSource());
+        if (lv.Items().Size() > 0) {
+            auto first = lv.Items().GetAt(0);
+            Log(L"    LV item[0] class=" + ClassOf(first) + L" qi=" + ProbeKnownInterfaces(first) +
+                L" " + TryReadTrackColumns(first));
         }
     } else if (auto rep = node.try_as<Controls::ItemsRepeater>()) {
-        std::wstring sig = L"ItemsRepeater:" + ClassOf(rep) + L"[" + std::wstring(rep.Name()) + L"]";
-        lists.push_back(sig);
-        if (lists.size() <= 8) {
-            const std::wstring key = sig + L"|" + g_lastPageSignature;
-            if (g_lastListSignature.find(key) == std::wstring::npos) {
-                Log(L"REPEATER " + sig + L" chain=[" + DescribeParentChain(rep) + L"]");
-                InspectItemsSource(L"  IR", rep.ItemsSource());
+        ++loggedNodes;
+        Log(L"  [CP d=" + std::to_wstring(depth) + L"] ItemsRepeater class=" + cls + L" name=" + name);
+        InspectItemsSourceDeep(L"    IR", rep.ItemsSource());
+    } else if (auto ic = node.try_as<Controls::ItemsControl>()) {
+        ++loggedNodes;
+        Log(L"  [CP d=" + std::to_wstring(depth) + L"] ItemsControl class=" + cls +
+            L" name=" + name + L" items=" + std::to_wstring(ic.Items().Size()));
+        InspectItemsSourceDeep(L"    IC", ic.ItemsSource());
+    } else if (cls.find(L"Track") != std::wstring::npos ||
+               cls.find(L"Playlist") != std::wstring::npos ||
+               cls.find(L"Shelf") != std::wstring::npos ||
+               cls.find(L"Filter") != std::wstring::npos) {
+        if (loggedNodes < 60) {
+            ++loggedNodes;
+            std::wstring extra;
+            if (auto fe = node.try_as<Xaml::FrameworkElement>()) {
+                if (auto dc = fe.DataContext()) {
+                    extra = L" dc=" + ClassOf(dc) + L" dcQi=" + ProbeKnownInterfaces(dc);
+                    const auto cols = TryReadTrackColumns(dc);
+                    if (!cols.empty()) extra += L" " + cols;
+                }
+            }
+            Log(L"  [CP d=" + std::to_wstring(depth) + L"] Node class=" + cls + L" name=" + name + extra);
+        }
+    }
+
+    const int count = Media::VisualTreeHelper::GetChildrenCount(node);
+    for (int i = 0; i < count && loggedNodes <= 120; ++i) {
+        DumpContentPageSubtree(Media::VisualTreeHelper::GetChild(node, i), depth + 1, loggedNodes);
+    }
+}
+
+void DumpPageForFilterBox(const Xaml::DependencyObject& filterBox) {
+    // Walk up to the enclosing ContentPage.
+    Xaml::DependencyObject page{nullptr};
+    auto cur = filterBox;
+    for (int depth = 0; depth < 40 && cur; ++depth) {
+        if (cur.try_as<Controls::Page>()) {
+            page = cur;
+            break;
+        }
+        cur = Media::VisualTreeHelper::GetParent(cur);
+    }
+    if (!page) {
+        Log(L"FILTER_PAGE: enclosing Page not found!");
+        return;
+    }
+    const auto pageId = reinterpret_cast<std::uintptr_t>(winrt::get_abi(page));
+    if (g_dumpedFilterPages.contains(pageId) && g_lastFilterDumpCount >= 2) return;
+    g_dumpedFilterPages.insert(pageId);
+    ++g_lastFilterDumpCount;
+
+    std::wstring vmInfo;
+    auto* rawPage = static_cast<::IUnknown*>(winrt::get_abi(page));
+    void* cpPtr{};
+    if (rawPage && SUCCEEDED(rawPage->QueryInterface(__uuidof(ambs::abi::v173::IContentPage), &cpPtr)) && cpPtr) {
+        auto* cp = static_cast<ambs::abi::v173::IContentPage*>(cpPtr);
+        void* vmPtr{};
+        if (SUCCEEDED(cp->get_ViewModel(&vmPtr)) && vmPtr) {
+            Windows::Foundation::IInspectable vm;
+            winrt::copy_from_abi(vm, vmPtr);
+            vmInfo = L" vm=" + ClassOf(vm) + L" vmQi=" + ProbeKnownInterfaces(vm);
+            static_cast<::IUnknown*>(vmPtr)->Release();
+        }
+        cp->Release();
+    }
+    Log(L"=== FILTER_PAGE DUMP class=" + ClassOf(page) + L" qi=" + ProbeKnownInterfaces(page) + vmInfo + L" ===");
+    int loggedNodes = 0;
+    DumpContentPageSubtree(page, 0, loggedNodes);
+    Log(L"=== FILTER_PAGE DUMP END nodes=" + std::to_wstring(loggedNodes) + L" ===");
+}
+
+void WalkAndHookFilter(const Xaml::DependencyObject& node, int depth = 0) {
+    if (!node || depth > 120) return;
+
+    if (auto tb = node.try_as<Controls::TextBox>()) {
+        const auto name = std::wstring(tb.Name());
+        if (name == L"FilterTextBox") {
+            const auto id = reinterpret_cast<std::uintptr_t>(winrt::get_abi(tb));
+            if (!g_hookedTextBoxes.contains(id)) {
+                g_hookedTextBoxes.insert(id);
+                std::wstring filterText;
+                if (auto dc = tb.DataContext()) {
+                    auto* rawDc = static_cast<::IUnknown*>(winrt::get_abi(dc));
+                    void* fbPtr{};
+                    if (rawDc && SUCCEEDED(rawDc->QueryInterface(__uuidof(ambs::abi::v173::IFilterAccessoryButton), &fbPtr)) && fbPtr) {
+                        auto* fb = static_cast<ambs::abi::v173::IFilterAccessoryButton*>(fbPtr);
+                        HSTRING ft{};
+                        if (SUCCEEDED(fb->get_FilterText(&ft))) filterText = ReadHStringAndDelete(ft);
+                        fb->Release();
+                    }
+                }
+                Log(L"FOUND FilterTextBox currentFilterText=\"" + filterText + L"\" chain=[" + DescribeParentChain(tb) + L"]");
+                DumpPageForFilterBox(tb);
             }
         }
     }
 
     const int count = Media::VisualTreeHelper::GetChildrenCount(node);
     for (int i = 0; i < count; ++i) {
-        WalkAndProbe(Media::VisualTreeHelper::GetChild(node, i), pages, lists, depth + 1);
-    }
-}
-
-void RunProbeTick() {
-    auto window = GetMainWindow();
-    if (!window) return;
-    auto root = window.Content().try_as<Xaml::DependencyObject>();
-    if (!root) return;
-    std::vector<std::wstring> pages;
-    std::vector<std::wstring> lists;
-    WalkAndProbe(root, pages, lists);
-
-    std::wstring pageSig;
-    for (const auto& p : pages) pageSig += p + L";";
-    if (pageSig != g_lastPageSignature) {
-        g_lastPageSignature = pageSig;
-        Log(L"=== PAGE SNAPSHOT (" + std::to_wstring(pages.size()) + L" pages) ===");
-        for (std::size_t i = 0; i < pages.size(); ++i) {
-            Log(L"  page[" + std::to_wstring(i) + L"] " + pages[i]);
-        }
-    }
-
-    std::wstring listSig;
-    for (const auto& l : lists) listSig += l + L"|" + g_lastPageSignature + L";";
-    if (listSig != g_lastListSignature) {
-        g_lastListSignature = listSig;
+        WalkAndHookFilter(Media::VisualTreeHelper::GetChild(node, i), depth + 1);
     }
 }
 
 DWORD WINAPI ProbeInitThread(void*) {
-    Log(L"AMBetterSearch Phase 0 probe DLL loaded");
-    // Retry briefly until MainWindow and its DispatcherQueue are ready.
+    Log(L"AMBetterSearch Phase 0b focused probe loaded");
     for (int attempt = 0; attempt < 120 && !g_stop.load(); ++attempt) {
         auto window = GetMainWindow();
         if (window) {
@@ -329,26 +358,26 @@ DWORD WINAPI ProbeInitThread(void*) {
                 dq.TryEnqueue([dq]() noexcept {
                     try {
                         Log(L"Probe attached to MainWindow DispatcherQueue");
-                        RunProbeTick();
                         g_timer = dq.CreateTimer();
                         g_timer.Interval(std::chrono::seconds(2));
                         g_timer.IsRepeating(true);
                         g_timer.Tick([](auto&&, auto&&) noexcept {
-                            try { RunProbeTick(); } catch (...) {}
+                            try {
+                                if (auto w = GetMainWindow()) {
+                                    if (auto root = w.Content().try_as<Xaml::DependencyObject>()) {
+                                        WalkAndHookFilter(root);
+                                    }
+                                }
+                            } catch (...) {}
                         });
                         g_timer.Start();
-                    } catch (const hresult_error& err) {
-                        Log(L"Probe enqueue error hr=" + std::to_wstring(static_cast<std::uint32_t>(err.code())));
-                    } catch (...) {
-                        Log(L"Probe enqueue unknown error");
-                    }
+                    } catch (...) {}
                 });
                 return 0;
             }
         }
         Sleep(250);
     }
-    Log(L"Probe could not find MainWindow DispatcherQueue");
     return 0;
 }
 
