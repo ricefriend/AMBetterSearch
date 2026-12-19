@@ -2,6 +2,7 @@
 #include "Normalizer.h"
 
 #include <windows.h>
+#include <unknwn.h>
 
 #ifdef GetCurrentTime
 #undef GetCurrentTime
