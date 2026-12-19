@@ -104,7 +104,19 @@ std::wstring ToSimplifiedChinese(std::wstring_view input) {
 }
 
 std::wstring ToHiragana(std::wstring_view input) {
-    return MapString(L"ja-JP", LCMAP_HIRAGANA, input);
+    // Convert fullwidth katakana deterministically so matching does not depend on
+    // whether optional Japanese NLS tables are installed on the host OS.
+    std::wstring mapped = MapString(L"ja-JP", LCMAP_HIRAGANA, input);
+    for (wchar_t& ch : mapped) {
+        if (ch >= 0x30A1 && ch <= 0x30F6) {
+            ch = static_cast<wchar_t>(ch - 0x60);
+        } else if (ch == 0x30FD) {
+            ch = 0x309D;
+        } else if (ch == 0x30FE) {
+            ch = 0x309E;
+        }
+    }
+    return mapped;
 }
 
 std::wstring ToHalfwidthLower(std::wstring_view input) {
@@ -114,9 +126,11 @@ std::wstring ToHalfwidthLower(std::wstring_view input) {
 NormalizedText NormalizeForSearch(std::wstring_view raw) {
     NormalizedText out;
     if (raw.empty()) return out;
-    std::wstring step = ToHalfwidthLower(raw);
+    // Normalize kana before LCMAP_HALFWIDTH so fullwidth katakana does not
+    // become halfwidth katakana before hiragana folding.
+    std::wstring step = ToHiragana(raw);
+    step = ToHalfwidthLower(step);
     step = ToSimplifiedChinese(step);
-    step = ToHiragana(step);
 
     std::wstring folded;
     folded.reserve(step.size());
