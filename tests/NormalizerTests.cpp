@@ -1,6 +1,9 @@
 #include "Normalizer.h"
+#include "ArtistCache.h"
+#include "MiniJson.h"
 
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -74,6 +77,40 @@ int main() {
                    split2[1] == L"Artist B" &&
                    split2[2] == L"Artist C",
                "Split on feat. and comma");
+
+    // 5. MiniJson Unicode escape & ArtistCache round-trip.
+    json::Value parsed;
+    const bool parsedOk = json::Parse(
+        R"({"results":[{"artistId":479756766,"artistName":"\u30b6\u30fb\u30a6\u30a3\u30fc\u30af\u30a8\u30f3\u30c9"}]})",
+        parsed);
+    ExpectTrue(parsedOk && parsed.IsObject(), "MiniJson parses iTunes-style response");
+    const auto* arr = parsed.Get("results");
+    ExpectTrue(arr && arr->IsArray() && !std::get<json::Array>(arr->data).empty(),
+               "MiniJson results array present");
+    if (arr && arr->IsArray() && !std::get<json::Array>(arr->data).empty()) {
+        const auto& first = std::get<json::Array>(arr->data)[0];
+        ExpectEqual(Utf8ToWide(first.Get("artistName")->AsString()),
+                    L"\u30B6\u30FB\u30A6\u30A3\u30FC\u30AF\u30A8\u30F3\u30C9",
+                    "MiniJson decodes katakana \\uXXXX escapes");
+        ExpectTrue(first.Get("artistId")->AsInt64() == 479756766,
+                   "MiniJson parses artistId");
+    }
+
+    const auto tempCache = std::filesystem::temp_directory_path() / L"ambs_test_cache.json";
+    ArtistCache cache;
+    cache.Set(L"\u30B6\u30FB\u30A6\u30A3\u30FC\u30AF\u30A8\u30F3\u30C9", L"The Weeknd", 479756766, 1700000000);
+    cache.Set(L"\u30C6\u30B9\u30C8", L"", 0, 1700000000);
+    ExpectTrue(cache.Save(tempCache), "ArtistCache save");
+    ArtistCache reloaded;
+    ExpectTrue(reloaded.Load(tempCache), "ArtistCache load");
+    ExpectEqual(reloaded.GetOriginal(L"\u30B6\u30FB\u30A6\u30A3\u30FC\u30AF\u30A8\u30F3\u30C9"),
+                L"The Weeknd", "ArtistCache round-trip mapping");
+    ExpectTrue(reloaded.HasFreshEntry(L"\u30C6\u30B9\u30C8", 1700000100),
+               "ArtistCache negative TTL fresh");
+    ExpectTrue(!reloaded.HasFreshEntry(L"\u30C6\u30B9\u30C8", 1700000000 + 31LL * 24 * 3600),
+               "ArtistCache negative TTL expired");
+    std::error_code ec;
+    std::filesystem::remove(tempCache, ec);
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test(s) failed\n";

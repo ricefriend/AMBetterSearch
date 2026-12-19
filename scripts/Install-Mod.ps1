@@ -51,7 +51,7 @@ New-Item -Path $uninstallKey -Force | Out-Null
 $uninstallScript = Join-Path $install 'Uninstall-Mod.ps1'
 $cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$uninstallScript`""
 Set-ItemProperty -Path $uninstallKey -Name DisplayName -Value 'AMBetterSearch'
-Set-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value '0.1.0'
+Set-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value '0.2.0'
 Set-ItemProperty -Path $uninstallKey -Name Publisher -Value 'AMBetterSearch'
 Set-ItemProperty -Path $uninstallKey -Name InstallLocation -Value $install
 Set-ItemProperty -Path $uninstallKey -Name UninstallString -Value $cmd
