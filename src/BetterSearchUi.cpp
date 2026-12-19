@@ -963,7 +963,7 @@ ambs::LookupConfig ReadLookupConfig() {
 }
 
 DWORD WINAPI InitThread(void*) {
-    Log(L"AMBetterSearch UI v0.3.0 loaded (delayed safe init)");
+    Log(L"AMBetterSearch UI v0.3.1 loaded (delayed safe init)");
     g_artistCache.Load(g_cachePath);
     g_uiChinese = ResolveChineseUiSetting();
     const auto cfg = ReadLookupConfig();

@@ -76,6 +76,35 @@ int main() {
     ExpectEqual(NormalizeForSearch(L"\uBE44\uD2C0\uC988").compact,
                 L"\uBE44\uD2C0\uC988", "Hangul syllable preserved");
 
+    // 4b. Japanese shinjitai / kyujitai / itaiji <-> Simplified / Traditional Chinese.
+    ExpectEqual(NormalizeForSearch(L"\u6CA2\u91CE\u5F18\u4E4B").compact,
+                NormalizeForSearch(L"\u6CFD\u91CE\u5F18\u4E4B").compact,
+                "Sawano shinjitai matches Simplified");
+    ExpectEqual(NormalizeForSearch(L"\u6FA4\u91CE\u5F18\u4E4B").compact,
+                NormalizeForSearch(L"\u6CFD\u91CE\u5F18\u4E4B").compact,
+                "Sawano kyujitai matches Simplified");
+    ExpectEqual(NormalizeForSearch(L"\u4E45\u77F3\u8B72").compact,
+                NormalizeForSearch(L"\u4E45\u77F3\u8BA9").compact,
+                "Joe Hisaishi shinjitai matches Simplified");
+    ExpectEqual(NormalizeForSearch(L"\u685C\u574246").compact,
+                NormalizeForSearch(L"\u6A31\u574246").compact,
+                "Sakurazaka46 shinjitai matches Simplified");
+    ExpectEqual(NormalizeForSearch(L"\u6B05\u574246").compact,
+                NormalizeForSearch(L"\u6989\u574246").compact,
+                "Keyakizaka46 shinjitai matches Simplified");
+    ExpectEqual(NormalizeForSearch(L"\u9AD9\u6A4B\uFA11").compact,
+                NormalizeForSearch(L"\u9AD8\u6865\u5D0E").compact,
+                "Takahashi/saki variant kanji match Simplified");
+    ExpectEqual(NormalizeForSearch(L"\u5927\u585A\u611B").compact,
+                NormalizeForSearch(L"\u5927\u51A2\u7231").compact,
+                "Ai Otsuka variant kanji match Simplified");
+    ExpectEqual(NormalizeForSearch(L"\u69C7\u539F\u656C\u4E4B").compact,
+                NormalizeForSearch(L"\u69D9\u539F\u656C\u4E4B").compact,
+                "Makihara variant kanji matches Simplified");
+    ExpectEqual(NormalizeForSearch(L"\u9ED2").compact,
+                NormalizeForSearch(L"\u9ED1").compact,
+                "Japanese kuro kanji matches Simplified hei");
+
     // 5. Multi-region script gating and storefront inference.
     ExpectTrue(NeedsCrossRegionLookup(L"\u30B6\u30FB\u30A6\u30A3\u30FC\u30AF\u30A8\u30F3\u30C9", LookupScriptMode::Auto),
                "Auto lookup includes katakana");

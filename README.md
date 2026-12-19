@@ -13,7 +13,7 @@ It is built for **global Apple Music libraries** where native substring filterin
 | Localized artist names — **Japan** (`jp`, heaviest case) | Searching `avicii` or `weeknd` misses tracks credited as `アヴィーチー` / `ザ・ウィークエンド` | Resolves to `Avicii` / `The Weeknd` and caches locally forever |
 | Localized artist names — **Korea** (`kr`) | Searching `beatles` misses `비틀즈` | Resolves via `storefront=kr` (verified live on `비틀즈` → `The Beatles`) |
 | Other non-Latin scripts (`ru`, `th`, `gr`, `sa`, `il`) | Literal substring match only | Automatic storefront inference from artist script (configurable via `storefront`) |
-| **Simplified ↔ Traditional Chinese** (`cn`/`hk`/`tw`/mixed) | Searching `陈奕迅` returns 0 hits for `陳奕迅` | Instant offline matching via Windows `LCMapStringEx` |
+| **Simplified ↔ Traditional Chinese & Japanese kanji variants** | Searching `陈奕迅`, `泽野弘之`, or `久石让` misses `陳奕迅`, `沢野弘之`, `久石譲` | Instant offline matching via Windows `LCMapStringEx` + 215-pair Japanese shinjitai/variant kanji table (covering gaps like `沢`/`浜`/`桜`/`欅`/`譲`/`黒`/`髙`/`﨑`) |
 | **Latin diacritics & fullwidth text** | Searching `beyonce`, `bjork`, or `avici` misses `Beyoncé`, `Björk`, `AVĪCI` | Instant offline folding via Windows `NormalizeString` (preserves kana dakuten and Hangul syllables) |
 | **Katakana ↔ Hiragana & middle dots** | Strict character-code match | Instant offline kana and separator normalization |
 
@@ -35,7 +35,7 @@ On a 1,318-track Favorites playlist (Japanese storefront):
 
 ## Installation & Updates
 
-1. Download `BetterSearch-Setup.exe` from the latest GitHub Actions artifact (or build from source below).
+1. Download `BetterSearch-Setup.exe` from the [latest GitHub Release](https://github.com/ricefriend/AMBetterSearch/releases/latest) (or build from source below).
 2. Run:
 
 ```powershell

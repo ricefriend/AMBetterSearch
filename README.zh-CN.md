@@ -13,7 +13,7 @@ AMBetterSearch 是一个面向 **Windows 版 Apple Music** 的轻量独立增强
 | 本地化译名艺人 — **日区**（`jp`，最典型） | 搜 `avicii` / `weeknd` 会漏掉 `アヴィーチー` / `ザ・ウィークエンド` | 自动反查为 `Avicii` / `The Weeknd`，本地永久缓存 |
 | 本地化译名艺人 — **韩区**（`kr`） | 搜 `beatles` 匹配不到 `비틀즈` | 通过 `storefront=kr` 反查（已实测 `비틀즈` → `The Beatles`） |
 | 其他非拉丁文字（`ru` / `th` / `gr` / `sa` / `il`） | 仅做字面匹配 | 根据艺人字符集自动推断 `storefront`（也可在配置中手动指定） |
-| **简繁中文混排**（`cn` / `hk` / `tw` / 跨区） | 搜 `陈奕迅` 搜不到 `陳奕迅` | 调用 Windows 内置 `LCMapStringEx`，完全离线即时匹配 |
+| **简繁中文与日文汉字异体** | 搜 `陈奕迅`、`泽野弘之`、`久石让` 会漏掉 `陳奕迅`、`沢野弘之`、`久石譲` | 调用 Windows `LCMapStringEx` + 215 对日文新字体/异体字补丁表（补齐 `沢`/`浜`/`桜`/`欅`/`譲`/`黒`/`髙`/`﨑` 等系统漏转字），完全离线即时匹配 |
 | **拉丁变音符号与全角字符** | 搜 `beyonce` / `bjork` / `avici` 会漏掉 `Beyoncé` / `Björk` / `AVĪCI` | 调用 Windows 内置 `NormalizeString` 离线折叠（保留日语浊音与韩语音节） |
 | **片假名 ↔ 平假名与间隔号** | 严格区分字符编码 | 完全离线统一折叠与分隔符归一 |
 
@@ -35,7 +35,7 @@ AMBetterSearch 是一个面向 **Windows 版 Apple Music** 的轻量独立增强
 
 ## 安装与升级
 
-1. 从 GitHub Actions 产物下载最新的 `BetterSearch-Setup.exe`（或按下方步骤自行编译）。
+1. 从 [GitHub Releases](https://github.com/ricefriend/AMBetterSearch/releases/latest) 下载最新的 `BetterSearch-Setup.exe`（或按下方步骤自行编译）。
 2. 执行：
 
 ```powershell

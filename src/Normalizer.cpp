@@ -1,4 +1,5 @@
 #include "Normalizer.h"
+#include "JapaneseKanjiMap.h"
 
 #include <windows.h>
 #include <winnls.h>
@@ -102,7 +103,7 @@ bool IsDelimiterToken(std::wstring_view text, std::size_t pos, std::size_t& adva
 } // namespace
 
 std::wstring ToSimplifiedChinese(std::wstring_view input) {
-    return MapString(L"zh-CN", LCMAP_SIMPLIFIED_CHINESE, input);
+    return MapString(L"zh-CN", LCMAP_SIMPLIFIED_CHINESE, detail::NormalizeJapaneseKanji(input));
 }
 
 std::wstring ToHiragana(std::wstring_view input) {
