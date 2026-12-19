@@ -506,31 +506,47 @@ void RefreshSnapshotIfNeeded(const Controls::TextBox& filterBox) {
     g_tracks.clear();
     g_tracks.reserve(itemCount);
 
-    std::unordered_set<std::wstring> queuedArtists;
+    std::unordered_map<std::wstring, ambs::LookupJob> jobsByName;
+    auto recordArtist = [&](const std::wstring& name, const std::wstring& id) {
+        if (!ambs::ContainsKatakana(name)) return;
+        auto it = jobsByName.find(name);
+        if (it == jobsByName.end()) {
+            jobsByName.emplace(name, ambs::LookupJob{name, id, 1, 0});
+        } else {
+            ++it->second.frequency;
+            if (it->second.optionalArtistId.empty() && !id.empty()) {
+                it->second.optionalArtistId = id;
+            }
+        }
+    };
     auto items = lv.Items();
     for (std::uint32_t i = 0; i < itemCount; ++i) {
         TrackEntry entry;
         if (ExtractTrack(items.GetAt(i), entry)) {
-            for (const auto& ar : entry.artists) {
-                if (g_lookup && ambs::ContainsKatakana(ar.name) && queuedArtists.insert(ar.name).second) {
-                    g_lookup->Enqueue(ar.name, ar.id);
-                }
-                // Also handle any artist string that contains collaboration delimiters.
-                if (g_lookup) {
-                    for (const auto& part : ambs::SplitArtistNames(ar.name)) {
-                        if (ambs::ContainsKatakana(part) && queuedArtists.insert(part).second) {
-                            g_lookup->Enqueue(part);
+            if (g_lookup) {
+                for (const auto& ar : entry.artists) {
+                    const auto parts = ambs::SplitArtistNames(ar.name);
+                    if (parts.size() > 1) {
+                        for (const auto& part : parts) {
+                            recordArtist(part, L"");
                         }
+                    } else {
+                        recordArtist(ar.name, ar.id);
                     }
                 }
             }
             g_tracks.push_back(std::move(entry));
         }
     }
+    std::vector<ambs::LookupJob> jobs;
+    jobs.reserve(jobsByName.size());
+    for (auto& [_, job] : jobsByName) jobs.push_back(std::move(job));
+    if (g_lookup && !jobs.empty()) g_lookup->EnqueueBatch(std::move(jobs));
+    const auto queuedCount = jobsByName.size();
     if (!g_loggedZeroTrackDiag || g_tracks.size() > 0 || itemCount != g_lastZeroLogCount) {
         Log(L"snapshot indexed tracks=" + std::to_wstring(g_tracks.size()) +
             L" itemCount=" + std::to_wstring(itemCount) +
-            L" katakanaArtistsQueued=" + std::to_wstring(queuedArtists.size()));
+            L" katakanaArtistsQueued=" + std::to_wstring(queuedCount));
         if (g_tracks.empty()) {
             g_lastZeroLogCount = itemCount;
             if (!g_loggedZeroTrackDiag && itemCount > 0) {
@@ -546,8 +562,10 @@ void RefreshSnapshotIfNeeded(const Controls::TextBox& filterBox) {
         g_loggedSampleTracks = true;
         const std::size_t n = std::min<std::size_t>(3, g_tracks.size());
         for (std::size_t i = 0; i < n; ++i) {
+            const std::wstring firstId = g_tracks[i].artists.empty() ? L"" : g_tracks[i].artists[0].id;
             Log(L"  sample track[" + std::to_wstring(i) + L"] title=\"" + g_tracks[i].title +
-                L"\" artist=\"" + g_tracks[i].artistsJoined + L"\" album=\"" + g_tracks[i].album + L"\"");
+                L"\" artist=\"" + g_tracks[i].artistsJoined + L"\" artistId=\"" + firstId +
+                L"\" album=\"" + g_tracks[i].album + L"\"");
         }
     }
 }

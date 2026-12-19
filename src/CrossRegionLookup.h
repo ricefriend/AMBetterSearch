@@ -11,11 +11,20 @@
 #include <string>
 #include <thread>
 #include <unordered_set>
+#include <vector>
 
 namespace ambs {
 
-// Background JP katakana -> US original artist name resolver via Apple's public iTunes API.
-// Rate-limited, strictly validated (JP artistName match -> US lookup by artistId), cached forever.
+struct LookupJob final {
+    std::wstring jpArtistName;
+    std::wstring optionalArtistId;
+    int frequency{1};
+    int retries{0};
+};
+
+// Background JP katakana -> original artist name resolver via Apple's public iTunes API.
+// Uses JP search (which already returns canonical original names at results[0]) or direct
+// US lookup when a numeric artistId is known. Respects ~20 req/min rate limits with 403/429 backoff.
 class CrossRegionLookup final {
 public:
     using LogFn = std::function<void(const std::wstring&)>;
@@ -25,13 +34,21 @@ public:
                       bool enabled, LogFn logFn, UpdatedFn onUpdated);
     ~CrossRegionLookup();
 
-    void Enqueue(const std::wstring& jpArtistName, const std::wstring& optionalArtistId = {});
+    void Enqueue(const std::wstring& jpArtistName, const std::wstring& optionalArtistId = {}, int frequency = 1);
+    void EnqueueBatch(std::vector<LookupJob> jobs);
     void Stop();
 
 private:
+    enum class LookupStatus {
+        Resolved,
+        NotFound,
+        RateLimited,
+        Error,
+    };
+
     void WorkerLoop();
-    bool ResolveArtist(const std::wstring& jpArtistName, const std::wstring& optionalArtistId,
-                       std::wstring& outOriginal, std::uint64_t& outArtistId);
+    LookupStatus ResolveArtist(const std::wstring& jpArtistName, const std::wstring& optionalArtistId,
+                               std::wstring& outOriginal, std::uint64_t& outArtistId, std::uint32_t& outHttpStatus);
 
     ArtistCache& cache_;
     std::filesystem::path cachePath_;
@@ -41,7 +58,7 @@ private:
 
     std::mutex mutex_;
     std::condition_variable cv_;
-    std::deque<std::pair<std::wstring, std::wstring>> queue_;
+    std::deque<LookupJob> queue_;
     std::unordered_set<std::wstring> seen_;
     std::atomic<bool> stop_{};
     std::thread worker_;

@@ -91,7 +91,7 @@ bool IsDelimiterToken(std::wstring_view text, std::size_t pos, std::size_t& adva
         }
     }
     const wchar_t ch = text[pos];
-    if (ch == L',' || ch == L'\u3001' || ch == L'\uFF0C' || ch == L';' || ch == L'&' || ch == L'\u00D7') {
+    if (ch == L',' || ch == L'\u3001' || ch == L'\uFF0C' || ch == L';' || ch == L'\u00D7') {
         advance = 1;
         return true;
     }

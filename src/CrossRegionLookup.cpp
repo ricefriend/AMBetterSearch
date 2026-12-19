@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <winhttp.h>
 
+#include <algorithm>
 #include <chrono>
 #include <ctime>
 #include <string>
@@ -42,8 +43,9 @@ std::wstring UrlEncodeUtf8(std::wstring_view text) {
     return out;
 }
 
-bool HttpsGetItunes(const std::wstring& pathAndQuery, std::string& responseBody) {
+bool HttpsGetItunes(const std::wstring& pathAndQuery, std::string& responseBody, DWORD& outStatus) {
     responseBody.clear();
+    outStatus = 0;
     HINTERNET session = WinHttpOpen(L"AMBetterSearch/0.2",
                                     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                     WINHTTP_NO_PROXY_NAME,
@@ -68,19 +70,21 @@ bool HttpsGetItunes(const std::wstring& pathAndQuery, std::string& responseBody)
         DWORD statusSize = sizeof(status);
         if (WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                 WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize,
-                                WINHTTP_NO_HEADER_INDEX) &&
-            status == 200) {
-            constexpr std::size_t kMaxBytes = 512u * 1024u;
-            for (;;) {
-                DWORD avail = 0;
-                if (!WinHttpQueryDataAvailable(request, &avail)) break;
-                if (avail == 0) { ok = true; break; }
-                if (responseBody.size() + avail > kMaxBytes) break;
-                const std::size_t prev = responseBody.size();
-                responseBody.resize(prev + avail);
-                DWORD read = 0;
-                if (!WinHttpReadData(request, responseBody.data() + prev, avail, &read)) break;
-                responseBody.resize(prev + read);
+                                WINHTTP_NO_HEADER_INDEX)) {
+            outStatus = status;
+            if (status == 200) {
+                constexpr std::size_t kMaxBytes = 512u * 1024u;
+                for (;;) {
+                    DWORD avail = 0;
+                    if (!WinHttpQueryDataAvailable(request, &avail)) break;
+                    if (avail == 0) { ok = true; break; }
+                    if (responseBody.size() + avail > kMaxBytes) break;
+                    const std::size_t prev = responseBody.size();
+                    responseBody.resize(prev + avail);
+                    DWORD read = 0;
+                    if (!WinHttpReadData(request, responseBody.data() + prev, avail, &read)) break;
+                    responseBody.resize(prev + read);
+                }
             }
         }
     }
@@ -114,82 +118,114 @@ void CrossRegionLookup::Stop() {
     if (worker_.joinable()) worker_.join();
 }
 
-void CrossRegionLookup::Enqueue(const std::wstring& jpArtistName, const std::wstring& optionalArtistId) {
+void CrossRegionLookup::Enqueue(const std::wstring& jpArtistName, const std::wstring& optionalArtistId, int frequency) {
     if (!enabled_ || stop_.load() || jpArtistName.empty()) return;
     if (!ContainsKatakana(jpArtistName)) return;
     if (cache_.HasFreshEntry(jpArtistName, NowUnix())) return;
     {
         std::lock_guard lock(mutex_);
         if (!seen_.insert(jpArtistName).second) return;
-        queue_.emplace_back(jpArtistName, optionalArtistId);
+        queue_.push_back(LookupJob{jpArtistName, optionalArtistId, frequency, 0});
     }
     cv_.notify_one();
 }
 
-bool CrossRegionLookup::ResolveArtist(const std::wstring& jpArtistName,
-                                      const std::wstring& optionalArtistId,
-                                      std::wstring& outOriginal,
-                                      std::uint64_t& outArtistId) {
+void CrossRegionLookup::EnqueueBatch(std::vector<LookupJob> jobs) {
+    if (!enabled_ || stop_.load() || jobs.empty()) return;
+    std::sort(jobs.begin(), jobs.end(), [](const LookupJob& a, const LookupJob& b) {
+        return a.frequency > b.frequency;
+    });
+    const auto now = NowUnix();
+    bool added = false;
+    {
+        std::lock_guard lock(mutex_);
+        for (auto& job : jobs) {
+            if (job.jpArtistName.empty() || !ContainsKatakana(job.jpArtistName)) continue;
+            if (cache_.HasFreshEntry(job.jpArtistName, now)) continue;
+            if (!seen_.insert(job.jpArtistName).second) continue;
+            queue_.push_back(std::move(job));
+            added = true;
+        }
+        if (added) {
+            std::stable_sort(queue_.begin(), queue_.end(), [](const LookupJob& a, const LookupJob& b) {
+                return a.frequency > b.frequency;
+            });
+        }
+    }
+    if (added) cv_.notify_one();
+}
+
+CrossRegionLookup::LookupStatus CrossRegionLookup::ResolveArtist(const std::wstring& jpArtistName,
+                                                                 const std::wstring& optionalArtistId,
+                                                                 std::wstring& outOriginal,
+                                                                 std::uint64_t& outArtistId,
+                                                                 std::uint32_t& outHttpStatus) {
     outOriginal.clear();
     outArtistId = 0;
+    outHttpStatus = 0;
 
-    // 1. If we already have a verified numeric Apple Music artist adamId, skip JP search.
-    std::uint64_t artistId = 0;
+    std::uint64_t numericId = 0;
     if (IsAllAsciiDigits(optionalArtistId)) {
-        try { artistId = std::stoull(optionalArtistId); } catch (...) { artistId = 0; }
+        try { numericId = std::stoull(optionalArtistId); } catch (...) { numericId = 0; }
     }
 
-    // 2. Otherwise search JP storefront and require exact normalized artistName match.
-    if (artistId == 0) {
-        std::string jpBody;
-        const std::wstring jpPath = L"/search?term=" + UrlEncodeUtf8(jpArtistName) +
-                                    L"&country=jp&entity=musicArtist&limit=5";
-        if (!HttpsGetItunes(jpPath, jpBody)) return false;
-        json::Value jpRoot;
-        if (!json::Parse(jpBody, jpRoot)) return false;
-        const auto* results = jpRoot.Get("results");
-        if (!results || !results->IsArray()) return false;
-        const auto wantCompact = NormalizeForSearch(jpArtistName).compact;
-        for (const auto& item : std::get<json::Array>(results->data)) {
-            if (!item.IsObject()) continue;
-            const auto* nameVal = item.Get("artistName");
-            const auto* idVal = item.Get("artistId");
-            if (!nameVal || !idVal) continue;
-            const auto candName = Utf8ToWide(nameVal->AsString());
-            if (NormalizeForSearch(candName).compact == wantCompact) {
-                artistId = static_cast<std::uint64_t>(idVal->AsInt64());
-                break;
-            }
-        }
+    // Single-request resolution:
+    // - Numeric artistId -> US /lookup?id=<id>&country=us
+    // - Otherwise -> JP /search?term=<jp>&country=jp&entity=musicArtist&limit=3
+    //   Apple's public iTunes Search API returns canonical original names (e.g.
+    //   "The Weeknd", "Kanye West", "陶喆", "張國榮", "sakanaction") at results[0].
+    std::wstring path;
+    if (numericId != 0) {
+        path = L"/lookup?id=" + std::to_wstring(numericId) + L"&country=us";
+    } else {
+        path = L"/search?term=" + UrlEncodeUtf8(jpArtistName) +
+               L"&country=jp&entity=musicArtist&limit=3";
     }
-    if (artistId == 0) return true; // Completed lookup cleanly, no match (cache negatively).
 
-    // 3. Look up the same artistId on the US storefront for the canonical original name.
-    Sleep(300);
-    std::string usBody;
-    const std::wstring usPath = L"/lookup?id=" + std::to_wstring(artistId) + L"&country=us";
-    if (!HttpsGetItunes(usPath, usBody)) return false;
-    json::Value usRoot;
-    if (!json::Parse(usBody, usRoot)) return false;
-    const auto* usResults = usRoot.Get("results");
-    if (!usResults || !usResults->IsArray()) return true;
-    const auto& arr = std::get<json::Array>(usResults->data);
-    if (arr.empty() || !arr[0].IsObject()) return true;
-    if (const auto* origVal = arr[0].Get("artistName")) {
-        const auto orig = Utf8ToWide(origVal->AsString());
-        if (!orig.empty()) {
-            outArtistId = artistId;
-            if (NormalizeForSearch(orig).compact != NormalizeForSearch(jpArtistName).compact) {
-                outOriginal = orig;
-            }
-        }
+    std::string body;
+    DWORD httpStatus = 0;
+    if (!HttpsGetItunes(path, body, httpStatus)) {
+        outHttpStatus = static_cast<std::uint32_t>(httpStatus);
+        if (outHttpStatus == 403 || outHttpStatus == 429) return LookupStatus::RateLimited;
+        return LookupStatus::Error;
     }
-    return true;
+    outHttpStatus = static_cast<std::uint32_t>(httpStatus);
+
+    json::Value root;
+    if (!json::Parse(body, root)) return LookupStatus::Error;
+    const auto* results = root.Get("results");
+    if (!results || !results->IsArray()) return LookupStatus::NotFound;
+    const auto& arr = std::get<json::Array>(results->data);
+    if (arr.empty() || !arr[0].IsObject()) return LookupStatus::NotFound;
+
+    const auto& first = arr[0];
+    const auto* nameVal = first.Get("artistName");
+    if (!nameVal) return LookupStatus::NotFound;
+    const auto orig = Utf8ToWide(nameVal->AsString());
+    if (orig.empty()) return LookupStatus::NotFound;
+
+    if (const auto* idVal = first.Get("artistId")) {
+        outArtistId = static_cast<std::uint64_t>(idVal->AsInt64());
+    } else {
+        outArtistId = numericId;
+    }
+
+    if (NormalizeForSearch(orig).compact != NormalizeForSearch(jpArtistName).compact) {
+        outOriginal = orig;
+        return LookupStatus::Resolved;
+    }
+    return LookupStatus::NotFound;
 }
 
 void CrossRegionLookup::WorkerLoop() {
+    auto sleepInterruptible = [this](int totalMs) {
+        for (int elapsed = 0; elapsed < totalMs && !stop_.load(); elapsed += 100) {
+            Sleep(100);
+        }
+    };
+
     while (!stop_.load()) {
-        std::pair<std::wstring, std::wstring> job;
+        LookupJob job;
         {
             std::unique_lock lock(mutex_);
             cv_.wait(lock, [this] { return stop_.load() || !queue_.empty(); });
@@ -197,28 +233,44 @@ void CrossRegionLookup::WorkerLoop() {
             job = std::move(queue_.front());
             queue_.pop_front();
         }
-        if (cache_.HasFreshEntry(job.first, NowUnix())) continue;
+        if (cache_.HasFreshEntry(job.jpArtistName, NowUnix())) continue;
 
         std::wstring orig;
         std::uint64_t id = 0;
-        const bool completed = ResolveArtist(job.first, job.second, orig, id);
-        if (completed) {
-            cache_.Set(job.first, orig, id, NowUnix());
+        std::uint32_t status = 0;
+        const auto result = ResolveArtist(job.jpArtistName, job.optionalArtistId, orig, id, status);
+        if (result == LookupStatus::Resolved) {
+            cache_.Set(job.jpArtistName, orig, id, NowUnix());
             cache_.Save(cachePath_);
-            if (!orig.empty()) {
-                if (log_) {
-                    log_(L"lookup resolved \"" + job.first + L"\" -> \"" + orig +
-                         L"\" (id=" + std::to_wstring(id) + L")");
-                }
-                if (onUpdated_) onUpdated_(job.first, orig);
-            } else if (log_) {
-                log_(L"lookup no alias for \"" + job.first + L"\" (id=" + std::to_wstring(id) + L")");
+            if (log_) {
+                log_(L"lookup resolved \"" + job.jpArtistName + L"\" -> \"" + orig +
+                     L"\" (id=" + std::to_wstring(id) + L", count=" + std::to_wstring(job.frequency) + L")");
             }
+            if (onUpdated_) onUpdated_(job.jpArtistName, orig);
+        } else if (result == LookupStatus::NotFound) {
+            cache_.Set(job.jpArtistName, L"", id, NowUnix());
+            cache_.Save(cachePath_);
+            if (log_) {
+                log_(L"lookup no alias for \"" + job.jpArtistName + L"\" (id=" + std::to_wstring(id) + L")");
+            }
+        } else if (result == LookupStatus::RateLimited) {
+            if (log_) {
+                log_(L"lookup rate-limited HTTP " + std::to_wstring(status) +
+                     L" for \"" + job.jpArtistName + L"\"; backing off 60s");
+            }
+            if (job.retries < 3) {
+                ++job.retries;
+                std::lock_guard lock(mutex_);
+                queue_.push_front(std::move(job));
+            }
+            sleepInterruptible(60000);
+            continue;
         } else if (log_) {
-            log_(L"lookup transient network error for \"" + job.first + L"\"");
+            log_(L"lookup error HTTP " + std::to_wstring(status) +
+                 L" for \"" + job.jpArtistName + L"\"");
         }
-        // Soft rate-limit: ~1 artist/second.
-        for (int i = 0; i < 10 && !stop_.load(); ++i) Sleep(100);
+        // Stay comfortably below Apple's ~20 requests/minute ceiling.
+        sleepInterruptible(3200);
     }
 }
 
