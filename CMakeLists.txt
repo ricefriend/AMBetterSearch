@@ -110,6 +110,7 @@ add_executable(bettersearch_setup src/SetupInstaller.cpp "${SETUP_RESOURCE_FILE}
 add_dependencies(bettersearch_setup bettersearch_setup_resources bettersearch_broker bettersearch_ui)
 target_include_directories(bettersearch_setup PRIVATE src)
 target_compile_definitions(bettersearch_setup PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(bettersearch_setup PRIVATE ole32)
 set_target_properties(bettersearch_setup PROPERTIES OUTPUT_NAME "BetterSearch-Setup")
 if(MSVC)
   target_compile_options(bettersearch_setup PRIVATE /W4 /permissive- /EHsc /guard:cf /utf-8)
