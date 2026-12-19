@@ -96,6 +96,8 @@ std::vector<SearchHit> g_displayedHits;
 std::wstring g_displayedRewriteText;
 std::unordered_set<std::uintptr_t> g_hookedFilterBoxes;
 bool g_loggedSampleTracks{};
+bool g_loggedZeroTrackDiag{};
+std::uint32_t g_lastZeroLogCount{};
 
 Primitives::Popup g_popup{nullptr};
 Controls::Border g_popupBorder{nullptr};
@@ -211,26 +213,191 @@ std::vector<ArtistRef> ReadLinks(void* listPtr) {
     return out;
 }
 
+std::wstring HexHr(HRESULT hr) {
+    wchar_t buf[16]{};
+    swprintf_s(buf, L"0x%08X", static_cast<unsigned int>(hr));
+    return buf;
+}
+
+void DumpVisualTextBlocks(const Xaml::DependencyObject& node, std::wstring& out, int depth, int& hits) {
+    if (!node || depth > 12 || hits >= 10) return;
+    if (auto tb = node.try_as<Controls::TextBlock>()) {
+        const auto txt = std::wstring(tb.Text());
+        if (!txt.empty()) {
+            if (!out.empty()) out += L" | ";
+            out += L"\"" + txt + L"\"";
+            ++hits;
+        }
+    }
+    const int n = Media::VisualTreeHelper::GetChildrenCount(node);
+    for (int i = 0; i < n && hits < 10; ++i) {
+        DumpVisualTextBlocks(Media::VisualTreeHelper::GetChild(node, i), out, depth + 1, hits);
+    }
+}
+
+void FindAndLogFirstTrackRowVisual(const Xaml::DependencyObject& node, bool& done, int depth = 0) {
+    if (!node || done || depth > 40) return;
+    if (auto fe = node.try_as<Xaml::FrameworkElement>()) {
+        if (std::wstring(fe.Name()) == L"TrackLockupMusicPlaylistContent") {
+            done = true;
+            std::wstring texts;
+            int hits = 0;
+            DumpVisualTextBlocks(fe, texts, 0, hits);
+            Log(L"  diag visual TrackLockupMusicPlaylistContent texts=[" + texts + L"]");
+            return;
+        }
+    }
+    const int n = Media::VisualTreeHelper::GetChildrenCount(node);
+    for (int i = 0; i < n && !done; ++i) {
+        FindAndLogFirstTrackRowVisual(Media::VisualTreeHelper::GetChild(node, i), done, depth + 1);
+    }
+}
+
+void DumpItemDiagnostics(std::uint32_t idx, const Windows::Foundation::IInspectable& item, const Xaml::DependencyObject& page) {
+    if (!item) {
+        Log(L"  diag item[" + std::to_wstring(idx) + L"] is null");
+        return;
+    }
+    std::wstring cls;
+    try { cls = std::wstring(winrt::get_class_name(item)); } catch (...) { cls = L"<err>"; }
+    auto* raw = static_cast<::IUnknown*>(winrt::get_abi(item));
+    std::wstring line = L"  diag item[" + std::to_wstring(idx) + L"] class=" + cls;
+
+    void* ptr{};
+    HRESULT hr = raw->QueryInterface(__uuidof(ambs::abi::v173::ILockup), &ptr);
+    line += L" qiLockup=" + HexHr(hr);
+    if (SUCCEEDED(hr) && ptr) {
+        auto* lk = static_cast<ambs::abi::v173::ILockup*>(ptr);
+        HSTRING h{};
+        hr = lk->get_Headline(&h);
+        line += L" headline(" + HexHr(hr) + L")=\"" + (SUCCEEDED(hr) ? ReadHStringAndDelete(h) : L"") + L"\"";
+        void* sp{};
+        hr = lk->get_SubtitleLinks(&sp);
+        line += L" sub(" + HexHr(hr) + L",ptr=" + std::to_wstring(sp != nullptr) + L")";
+        if (SUCCEEDED(hr) && sp) {
+            auto* spUnk = static_cast<::IUnknown*>(sp);
+            void* vp{};
+            HRESULT vhr = spUnk->QueryInterface(__uuidof(ambs::abi::v173::IVectorLink), &vp);
+            if (FAILED(vhr) || !vp) vhr = spUnk->QueryInterface(__uuidof(ambs::abi::v173::IVectorViewLink), &vp);
+            line += L" subVec=" + HexHr(vhr);
+            if (SUCCEEDED(vhr) && vp) {
+                auto* v = static_cast<ambs::abi::v173::IVectorLink*>(vp);
+                std::uint32_t sz = 0;
+                v->get_Size(&sz);
+                line += L" subSz=" + std::to_wstring(sz);
+                if (sz > 0) {
+                    void* ep{};
+                    if (SUCCEEDED(v->GetAt(0, &ep)) && ep) {
+                        void* lp{};
+                        if (SUCCEEDED(static_cast<::IUnknown*>(ep)->QueryInterface(__uuidof(ambs::abi::v173::ILink), &lp)) && lp) {
+                            auto* ln = static_cast<ambs::abi::v173::ILink*>(lp);
+                            HSTRING lt{}, lid{};
+                            std::wstring t = SUCCEEDED(ln->get_Title(&lt)) ? ReadHStringAndDelete(lt) : L"";
+                            std::wstring id = SUCCEEDED(ln->get_Id(&lid)) ? ReadHStringAndDelete(lid) : L"";
+                            line += L" sub[0]={title=\"" + t + L"\",id=\"" + id + L"\"}";
+                            ln->Release();
+                        }
+                        static_cast<::IUnknown*>(ep)->Release();
+                    }
+                }
+                v->Release();
+            }
+            spUnk->Release();
+        }
+        lk->Release();
+    }
+
+    ptr = nullptr;
+    hr = raw->QueryInterface(__uuidof(ambs::abi::v173::ITitledComponent), &ptr);
+    if (SUCCEEDED(hr) && ptr) {
+        auto* tc = static_cast<ambs::abi::v173::ITitledComponent*>(ptr);
+        HSTRING h{};
+        hr = tc->get_Title(&h);
+        line += L" titled(" + HexHr(hr) + L")=\"" + (SUCCEEDED(hr) ? ReadHStringAndDelete(h) : L"") + L"\"";
+        tc->Release();
+    } else {
+        line += L" qiTitled=" + HexHr(hr);
+    }
+
+    ptr = nullptr;
+    hr = raw->QueryInterface(__uuidof(ambs::abi::v173::ITrackLockup), &ptr);
+    if (SUCCEEDED(hr) && ptr) {
+        auto* tl = static_cast<ambs::abi::v173::ITrackLockup*>(ptr);
+        HSTRING h{};
+        hr = tl->get_SecondaryTitle(&h);
+        line += L" sec(" + HexHr(hr) + L")=\"" + (SUCCEEDED(hr) ? ReadHStringAndDelete(h) : L"") + L"\"";
+        void* tp{};
+        hr = tl->get_TertiaryLinks(&tp);
+        line += L" tert(" + HexHr(hr) + L",ptr=" + std::to_wstring(tp != nullptr) + L")";
+        if (SUCCEEDED(hr) && tp) {
+            auto albums = ReadLinks(tp);
+            if (!albums.empty()) line += L" tert[0]=\"" + albums[0].name + L"\"";
+            static_cast<::IUnknown*>(tp)->Release();
+        }
+        tl->Release();
+    } else {
+        line += L" qiTrack=" + HexHr(hr);
+    }
+
+    ptr = nullptr;
+    hr = raw->QueryInterface(__uuidof(ambs::abi::v173::IAccessibility), &ptr);
+    if (SUCCEEDED(hr) && ptr) {
+        auto* ac = static_cast<ambs::abi::v173::IAccessibility*>(ptr);
+        HSTRING h{};
+        hr = ac->get_AccessibilityLabel(&h);
+        line += L" a11y(" + HexHr(hr) + L")=\"" + (SUCCEEDED(hr) ? ReadHStringAndDelete(h) : L"") + L"\"";
+        ac->Release();
+    } else {
+        line += L" qiA11y=" + HexHr(hr);
+    }
+
+    ptr = nullptr;
+    hr = raw->QueryInterface(__uuidof(ambs::abi::v173::IStringable), &ptr);
+    if (SUCCEEDED(hr) && ptr) {
+        auto* st = static_cast<ambs::abi::v173::IStringable*>(ptr);
+        HSTRING h{};
+        hr = st->ToString(&h);
+        line += L" str(" + HexHr(hr) + L")=\"" + (SUCCEEDED(hr) ? ReadHStringAndDelete(h) : L"") + L"\"";
+        st->Release();
+    }
+    Log(line);
+    if (idx == 0 && page) {
+        bool done = false;
+        FindAndLogFirstTrackRowVisual(page, done);
+    }
+}
+
 bool ExtractTrack(const Windows::Foundation::IInspectable& item, TrackEntry& entry) {
     if (!item) return false;
     auto* raw = static_cast<::IUnknown*>(winrt::get_abi(item));
     if (!raw) return false;
 
     void* lockupPtr{};
-    if (FAILED(raw->QueryInterface(__uuidof(ambs::abi::v173::ILockup), &lockupPtr)) || !lockupPtr) {
-        return false;
+    if (SUCCEEDED(raw->QueryInterface(__uuidof(ambs::abi::v173::ILockup), &lockupPtr)) && lockupPtr) {
+        auto* lockup = static_cast<ambs::abi::v173::ILockup*>(lockupPtr);
+        HSTRING headline{};
+        if (SUCCEEDED(lockup->get_Headline(&headline))) {
+            entry.title = ReadHStringAndDelete(headline);
+        }
+        void* subPtr{};
+        if (SUCCEEDED(lockup->get_SubtitleLinks(&subPtr)) && subPtr) {
+            entry.artists = ReadLinks(subPtr);
+            static_cast<::IUnknown*>(subPtr)->Release();
+        }
+        lockup->Release();
     }
-    auto* lockup = static_cast<ambs::abi::v173::ILockup*>(lockupPtr);
-    HSTRING headline{};
-    if (SUCCEEDED(lockup->get_Headline(&headline))) {
-        entry.title = ReadHStringAndDelete(headline);
+
+    if (entry.title.empty()) {
+        void* titledPtr{};
+        if (SUCCEEDED(raw->QueryInterface(__uuidof(ambs::abi::v173::ITitledComponent), &titledPtr)) && titledPtr) {
+            auto* titled = static_cast<ambs::abi::v173::ITitledComponent*>(titledPtr);
+            HSTRING t{};
+            if (SUCCEEDED(titled->get_Title(&t))) {
+                entry.title = ReadHStringAndDelete(t);
+            }
+            titled->Release();
+        }
     }
-    void* subPtr{};
-    if (SUCCEEDED(lockup->get_SubtitleLinks(&subPtr)) && subPtr) {
-        entry.artists = ReadLinks(subPtr);
-        static_cast<::IUnknown*>(subPtr)->Release();
-    }
-    lockup->Release();
 
     void* trackPtr{};
     if (SUCCEEDED(raw->QueryInterface(__uuidof(ambs::abi::v173::ITrackLockup), &trackPtr)) && trackPtr) {
@@ -360,8 +527,21 @@ void RefreshSnapshotIfNeeded(const Controls::TextBox& filterBox) {
             g_tracks.push_back(std::move(entry));
         }
     }
-    Log(L"snapshot indexed tracks=" + std::to_wstring(g_tracks.size()) +
-        L" katakanaArtistsQueued=" + std::to_wstring(queuedArtists.size()));
+    if (!g_loggedZeroTrackDiag || g_tracks.size() > 0 || itemCount != g_lastZeroLogCount) {
+        Log(L"snapshot indexed tracks=" + std::to_wstring(g_tracks.size()) +
+            L" itemCount=" + std::to_wstring(itemCount) +
+            L" katakanaArtistsQueued=" + std::to_wstring(queuedArtists.size()));
+        if (g_tracks.empty()) {
+            g_lastZeroLogCount = itemCount;
+            if (!g_loggedZeroTrackDiag && itemCount > 0) {
+                g_loggedZeroTrackDiag = true;
+                const std::uint32_t diagN = std::min<std::uint32_t>(2, itemCount);
+                for (std::uint32_t i = 0; i < diagN; ++i) {
+                    DumpItemDiagnostics(i, items.GetAt(i), page);
+                }
+            }
+        }
+    }
     if (!g_loggedSampleTracks && !g_tracks.empty()) {
         g_loggedSampleTracks = true;
         const std::size_t n = std::min<std::size_t>(3, g_tracks.size());

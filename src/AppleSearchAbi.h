@@ -85,4 +85,17 @@ struct __declspec(uuid("0DB3EB30-B156-5201-AC4A-1326648C307B")) IContentDescript
     virtual HRESULT __stdcall get_ContainerContentDescriptor(void**) noexcept = 0;
 };
 
+struct __declspec(uuid("29691940-53DC-5C20-942F-29EB78F38F1F")) ITitledComponent : ::IInspectable {
+    virtual HRESULT __stdcall get_Title(HSTRING*) noexcept = 0;
+};
+
+struct __declspec(uuid("24704C7D-CAC7-5D0A-8F07-C0A11A06B40F")) IAccessibility : ::IInspectable {
+    virtual HRESULT __stdcall get_AccessibilityLabel(HSTRING*) noexcept = 0;
+    virtual HRESULT __stdcall get_AccessKey(HSTRING*) noexcept = 0;
+};
+
+struct __declspec(uuid("96369F54-8EB6-48F0-ABCE-C1B211E627C3")) IStringable : ::IInspectable {
+    virtual HRESULT __stdcall ToString(HSTRING*) noexcept = 0;
+};
+
 } // namespace ambs::abi::v173

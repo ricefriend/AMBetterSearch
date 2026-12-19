@@ -60,6 +60,6 @@ New-ItemProperty -Path $uninstallKey -Name NoModify -Value 1 -PropertyType DWord
 New-ItemProperty -Path $uninstallKey -Name NoRepair -Value 1 -PropertyType DWord -Force | Out-Null
 
 if ($wasRunning -and -not $NoRestart) {
-    Start-Process -FilePath "$env:WINDIR\explorer.exe" -ArgumentList 'shell:AppsFolder\AppleInc.AppleMusicWin_nzyj5cx40ttqa!App'
+    Start-Process -FilePath 'shell:AppsFolder\AppleInc.AppleMusicWin_nzyj5cx40ttqa!App'
 }
 Write-Output "AMBetterSearch installed to $install"
