@@ -105,6 +105,7 @@ Controls::TextBlock g_popupHeader{nullptr};
 Controls::Button g_rewriteButton{nullptr};
 Controls::ListView g_resultsList{nullptr};
 std::wstring g_pendingQuery;
+double g_popupWidth = 380.0;
 
 constexpr std::uintmax_t kMaxLogBytes = 2u * 1024u * 1024u;
 constexpr std::size_t kMaxDisplayedResults = 40;
@@ -599,6 +600,8 @@ void EnsurePopupCreated(const Controls::TextBox& anchor) {
     g_resultsList.MaxHeight(260.0);
     g_resultsList.SelectionMode(Controls::ListViewSelectionMode::Single);
     g_resultsList.IsItemClickEnabled(true);
+    Controls::ScrollViewer::SetHorizontalScrollMode(g_resultsList, Controls::ScrollMode::Disabled);
+    Controls::ScrollViewer::SetHorizontalScrollBarVisibility(g_resultsList, Controls::ScrollBarVisibility::Disabled);
     g_resultsList.ItemClick([](auto&&, const Controls::ItemClickEventArgs& args) noexcept {
         try {
             std::uint32_t idx = 0;
@@ -652,9 +655,20 @@ void PositionAndThemePopup(const Controls::TextBox& anchor) {
     try {
         auto transform = anchor.TransformToVisual(nullptr);
         auto pt = transform.TransformPoint(Windows::Foundation::Point{0.0f, 0.0f});
-        const double width = std::max(340.0, static_cast<double>(anchor.ActualWidth()));
+        double rootWidth = 1200.0;
+        if (auto xr = anchor.XamlRoot()) {
+            const auto sz = xr.Size();
+            if (sz.Width > 100.0f) rootWidth = static_cast<double>(sz.Width);
+        }
+        const double width = std::min(380.0, std::max(280.0, rootWidth - 32.0));
+        g_popupWidth = width;
         g_popupBorder.Width(width);
-        g_popup.HorizontalOffset(static_cast<double>(pt.X));
+        g_resultsList.MaxWidth(width - 20.0);
+        // Right-align with FilterTextBox so the popup never clips past the right window edge.
+        double desiredX = static_cast<double>(pt.X) + static_cast<double>(anchor.ActualWidth()) - width;
+        const double maxX = std::max(12.0, rootWidth - width - 16.0);
+        desiredX = std::max(12.0, std::min(desiredX, maxX));
+        g_popup.HorizontalOffset(desiredX);
         g_popup.VerticalOffset(static_cast<double>(pt.Y) + anchor.ActualHeight() + 4.0);
     } catch (...) {}
 }
@@ -717,7 +731,22 @@ void ExecuteSearchAndShow(const std::wstring& rawQuery) {
             if (!directRaw) { badge = L"简繁匹配"; rewrite = t.title; }
         } else if (t.normArtists.compact.find(qNorm.compact) != std::wstring::npos) {
             score = 75;
-            if (!directRaw) { badge = L"简繁匹配"; rewrite = t.artistsJoined; }
+            if (!directRaw) {
+                badge = L"简繁匹配";
+                rewrite = t.artistsJoined;
+                for (const auto& ar : t.artists) {
+                    if (ambs::NormalizeForSearch(ar.name).compact.find(qNorm.compact) != std::wstring::npos) {
+                        rewrite = ar.name;
+                        for (const auto& part : ambs::SplitArtistNames(ar.name)) {
+                            if (ambs::NormalizeForSearch(part).compact.find(qNorm.compact) != std::wstring::npos) {
+                                rewrite = part;
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
         } else if (t.normAlbum.compact.find(qNorm.compact) != std::wstring::npos) {
             score = 50;
             if (!directRaw) { badge = L"简繁匹配"; rewrite = t.album; }
@@ -775,9 +804,17 @@ void ExecuteSearchAndShow(const std::wstring& rawQuery) {
 
     if (uniqueRewrites.size() == 1) {
         g_displayedRewriteText = *uniqueRewrites.begin();
+        std::size_t nativeCount = 0;
+        for (const auto& t : g_tracks) {
+            if (ContainsIgnoreCase(t.title, g_displayedRewriteText) ||
+                ContainsIgnoreCase(t.artistsJoined, g_displayedRewriteText) ||
+                ContainsIgnoreCase(t.album, g_displayedRewriteText)) {
+                ++nativeCount;
+            }
+        }
         g_rewriteButton.Content(box_value(winrt::hstring(
             L"\u6309\u300c" + g_displayedRewriteText + L"\u300d\u7b5b\u9009\u539f\u5217\u8868 (" +
-            std::to_wstring(hits.size()) + L" \u9996)")));
+            std::to_wstring(nativeCount > 0 ? nativeCount : hits.size()) + L" \u9996)")));
         g_rewriteButton.Visibility(Xaml::Visibility::Visible);
     } else {
         g_displayedRewriteText.clear();
@@ -795,10 +832,13 @@ void ExecuteSearchAndShow(const std::wstring& rawQuery) {
 
         Controls::StackPanel row;
         row.Padding(Xaml::Thickness{4.0, 4.0, 4.0, 4.0});
+        row.HorizontalAlignment(Xaml::HorizontalAlignment::Stretch);
+        const double textMaxWidth = std::max(180.0, g_popupWidth - 56.0);
         Controls::TextBlock title;
         title.Text(winrt::hstring(track.title));
         title.FontWeight(Microsoft::UI::Text::FontWeights::SemiBold());
         title.TextTrimming(Xaml::TextTrimming::CharacterEllipsis);
+        title.MaxWidth(textMaxWidth);
         std::wstring subText = track.artistsJoined;
         if (!track.album.empty()) subText += L" \u00B7 " + track.album;
         if (!hit.badge.empty()) subText += L"  [" + hit.badge + L"]";
@@ -807,6 +847,7 @@ void ExecuteSearchAndShow(const std::wstring& rawQuery) {
         sub.FontSize(12.0);
         sub.Opacity(0.75);
         sub.TextTrimming(Xaml::TextTrimming::CharacterEllipsis);
+        sub.MaxWidth(textMaxWidth);
         row.Children().Append(title);
         row.Children().Append(sub);
         listItems.Append(row);
