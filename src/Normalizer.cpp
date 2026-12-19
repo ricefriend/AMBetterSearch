@@ -1,6 +1,7 @@
 #include "Normalizer.h"
 
 #include <windows.h>
+#include <winnls.h>
 
 #include <algorithm>
 #include <cwctype>
@@ -124,6 +125,44 @@ std::wstring ToHalfwidthLower(std::wstring_view input) {
     return MapString(LOCALE_NAME_INVARIANT, LCMAP_HALFWIDTH | LCMAP_LOWERCASE, input);
 }
 
+bool IsLatinCombiningMark(wchar_t ch) noexcept {
+    return (ch >= 0x0300 && ch <= 0x036F) ||
+           (ch >= 0x1AB0 && ch <= 0x1AFF) ||
+           (ch >= 0x1DC0 && ch <= 0x1DFF) ||
+           (ch >= 0x20D0 && ch <= 0x20FF) ||
+           (ch >= 0xFE20 && ch <= 0xFE2F);
+}
+
+std::wstring NormalizeUnicodeForm(NORM_FORM form, std::wstring_view input) {
+    if (input.empty()) return {};
+    const int srcLen = static_cast<int>(input.size());
+    int cap = NormalizeString(form, input.data(), srcLen, nullptr, 0);
+    if (cap <= 0) return std::wstring(input);
+    std::wstring out(static_cast<std::size_t>(cap), L'\0');
+    int written = NormalizeString(form, input.data(), srcLen, out.data(), cap);
+    if (written <= 0 && GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+        cap = cap * 2;
+        out.assign(static_cast<std::size_t>(cap), L'\0');
+        written = NormalizeString(form, input.data(), srcLen, out.data(), cap);
+    }
+    if (written <= 0) return std::wstring(input);
+    out.resize(static_cast<std::size_t>(written));
+    return out;
+}
+
+std::wstring StripDiacritics(std::wstring_view input) {
+    if (input.empty()) return {};
+    // Decompose, drop only Latin/general combining diacritics (preserving kana
+    // dakuten U+3099/U+309A and Hangul syllables), then recompose cleanly.
+    const std::wstring nfd = NormalizeUnicodeForm(NormalizationD, input);
+    std::wstring stripped;
+    stripped.reserve(nfd.size());
+    for (wchar_t ch : nfd) {
+        if (!IsLatinCombiningMark(ch)) stripped.push_back(ch);
+    }
+    return NormalizeUnicodeForm(NormalizationC, stripped);
+}
+
 NormalizedText NormalizeForSearch(std::wstring_view raw) {
     NormalizedText out;
     if (raw.empty()) return out;
@@ -131,6 +170,7 @@ NormalizedText NormalizeForSearch(std::wstring_view raw) {
     // become halfwidth katakana before hiragana folding.
     std::wstring step = ToHiragana(raw);
     step = ToHalfwidthLower(step);
+    step = StripDiacritics(step);
     step = ToSimplifiedChinese(step);
 
     std::wstring folded;
@@ -169,6 +209,110 @@ bool ContainsKatakana(std::wstring_view input) noexcept {
         }
     }
     return false;
+}
+
+bool ContainsHangul(std::wstring_view input) noexcept {
+    for (wchar_t ch : input) {
+        if ((ch >= 0xAC00 && ch <= 0xD7AF) ||
+            (ch >= 0x1100 && ch <= 0x11FF) ||
+            (ch >= 0x3130 && ch <= 0x318F)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ContainsCyrillic(std::wstring_view input) noexcept {
+    for (wchar_t ch : input) {
+        if (ch >= 0x0400 && ch <= 0x04FF) return true;
+    }
+    return false;
+}
+
+bool ContainsThai(std::wstring_view input) noexcept {
+    for (wchar_t ch : input) {
+        if (ch >= 0x0E00 && ch <= 0x0E7F) return true;
+    }
+    return false;
+}
+
+bool ContainsGreek(std::wstring_view input) noexcept {
+    for (wchar_t ch : input) {
+        if (ch >= 0x0370 && ch <= 0x03FF) return true;
+    }
+    return false;
+}
+
+bool ContainsArabic(std::wstring_view input) noexcept {
+    for (wchar_t ch : input) {
+        if (ch >= 0x0600 && ch <= 0x06FF) return true;
+    }
+    return false;
+}
+
+bool ContainsHebrew(std::wstring_view input) noexcept {
+    for (wchar_t ch : input) {
+        if (ch >= 0x0590 && ch <= 0x05FF) return true;
+    }
+    return false;
+}
+
+bool ContainsNonAscii(std::wstring_view input) noexcept {
+    for (wchar_t ch : input) {
+        if (static_cast<unsigned int>(ch) > 0x7Fu) return true;
+    }
+    return false;
+}
+
+bool NeedsCrossRegionLookup(std::wstring_view artist, LookupScriptMode mode) noexcept {
+    if (artist.empty()) return false;
+    switch (mode) {
+    case LookupScriptMode::Katakana:
+        return ContainsKatakana(artist);
+    case LookupScriptMode::AllNonAscii:
+        return ContainsNonAscii(artist);
+    case LookupScriptMode::Auto:
+    default:
+        return ContainsKatakana(artist) || ContainsHangul(artist) ||
+               ContainsCyrillic(artist) || ContainsThai(artist) ||
+               ContainsGreek(artist) || ContainsArabic(artist) ||
+               ContainsHebrew(artist);
+    }
+}
+
+std::wstring SanitizeStorefront(std::wstring_view raw) {
+    std::wstring trimmed(raw);
+    TrimInPlace(trimmed);
+    for (wchar_t& ch : trimmed) ch = static_cast<wchar_t>(std::towlower(ch));
+    if (trimmed.empty() || trimmed == L"auto") return L"auto";
+    if (trimmed.size() == 2 &&
+        trimmed[0] >= L'a' && trimmed[0] <= L'z' &&
+        trimmed[1] >= L'a' && trimmed[1] <= L'z') {
+        return trimmed;
+    }
+    return L"auto";
+}
+
+std::wstring InferStorefront(std::wstring_view artist, std::wstring_view configuredStorefront) {
+    const std::wstring clean = SanitizeStorefront(configuredStorefront);
+    if (clean != L"auto") return clean;
+    if (ContainsKatakana(artist)) return L"jp";
+    if (ContainsHangul(artist)) return L"kr";
+    if (ContainsCyrillic(artist)) return L"ru";
+    if (ContainsThai(artist)) return L"th";
+    if (ContainsHebrew(artist)) return L"il";
+    if (ContainsGreek(artist)) return L"gr";
+    if (ContainsArabic(artist)) return L"sa";
+    return L"us";
+}
+
+LookupScriptMode ParseLookupScriptMode(std::wstring_view raw) noexcept {
+    std::wstring lower(raw);
+    TrimInPlace(lower);
+    for (wchar_t& ch : lower) ch = static_cast<wchar_t>(std::towlower(ch));
+    if (lower == L"katakana") return LookupScriptMode::Katakana;
+    if (lower == L"all_non_ascii" || lower == L"all") return LookupScriptMode::AllNonAscii;
+    return LookupScriptMode::Auto;
 }
 
 std::vector<std::wstring> SplitArtistNames(std::wstring_view artist) {

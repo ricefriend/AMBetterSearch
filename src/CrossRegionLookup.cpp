@@ -46,7 +46,7 @@ std::wstring UrlEncodeUtf8(std::wstring_view text) {
 bool HttpsGetItunes(const std::wstring& pathAndQuery, std::string& responseBody, DWORD& outStatus) {
     responseBody.clear();
     outStatus = 0;
-    HINTERNET session = WinHttpOpen(L"AMBetterSearch/0.2",
+    HINTERNET session = WinHttpOpen(L"AMBetterSearch/0.3",
                                     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                     WINHTTP_NO_PROXY_NAME,
                                     WINHTTP_NO_PROXY_BYPASS, 0);
@@ -97,13 +97,15 @@ bool HttpsGetItunes(const std::wstring& pathAndQuery, std::string& responseBody,
 } // namespace
 
 CrossRegionLookup::CrossRegionLookup(ArtistCache& cache, std::filesystem::path cachePath,
-                                     bool enabled, LogFn logFn, UpdatedFn onUpdated)
+                                     LookupConfig config, LogFn logFn, UpdatedFn onUpdated)
     : cache_(cache),
       cachePath_(std::move(cachePath)),
-      enabled_(enabled),
+      config_(std::move(config)),
       log_(std::move(logFn)),
       onUpdated_(std::move(onUpdated)) {
-    if (enabled_) {
+    config_.storefront = SanitizeStorefront(config_.storefront);
+    config_.intervalMs = std::clamp(config_.intervalMs, 1500, 60000);
+    if (config_.enabled) {
         worker_ = std::thread([this] { WorkerLoop(); });
     }
 }
@@ -119,8 +121,8 @@ void CrossRegionLookup::Stop() {
 }
 
 void CrossRegionLookup::Enqueue(const std::wstring& jpArtistName, const std::wstring& optionalArtistId, int frequency) {
-    if (!enabled_ || stop_.load() || jpArtistName.empty()) return;
-    if (!ContainsKatakana(jpArtistName)) return;
+    if (!config_.enabled || stop_.load() || jpArtistName.empty()) return;
+    if (!NeedsCrossRegionLookup(jpArtistName, config_.scriptMode)) return;
     if (cache_.HasFreshEntry(jpArtistName, NowUnix())) return;
     {
         std::lock_guard lock(mutex_);
@@ -131,7 +133,7 @@ void CrossRegionLookup::Enqueue(const std::wstring& jpArtistName, const std::wst
 }
 
 void CrossRegionLookup::EnqueueBatch(std::vector<LookupJob> jobs) {
-    if (!enabled_ || stop_.load() || jobs.empty()) return;
+    if (!config_.enabled || stop_.load() || jobs.empty()) return;
     std::sort(jobs.begin(), jobs.end(), [](const LookupJob& a, const LookupJob& b) {
         return a.frequency > b.frequency;
     });
@@ -140,7 +142,7 @@ void CrossRegionLookup::EnqueueBatch(std::vector<LookupJob> jobs) {
     {
         std::lock_guard lock(mutex_);
         for (auto& job : jobs) {
-            if (job.jpArtistName.empty() || !ContainsKatakana(job.jpArtistName)) continue;
+            if (job.jpArtistName.empty() || !NeedsCrossRegionLookup(job.jpArtistName, config_.scriptMode)) continue;
             if (cache_.HasFreshEntry(job.jpArtistName, now)) continue;
             if (!seen_.insert(job.jpArtistName).second) continue;
             queue_.push_back(std::move(job));
@@ -171,15 +173,16 @@ CrossRegionLookup::LookupStatus CrossRegionLookup::ResolveArtist(const std::wstr
 
     // Single-request resolution:
     // - Numeric artistId -> US /lookup?id=<id>&country=us
-    // - Otherwise -> JP /search?term=<jp>&country=jp&entity=musicArtist&limit=3
+    // - Otherwise -> storefront /search?term=<artist>&country=<sf>&entity=musicArtist&limit=3
     //   Apple's public iTunes Search API returns canonical original names (e.g.
-    //   "The Weeknd", "Kanye West", "陶喆", "張國榮", "sakanaction") at results[0].
+    //   "The Weeknd", "The Beatles", "陶喆", "張國榮", "sakanaction") at results[0].
     std::wstring path;
     if (numericId != 0) {
         path = L"/lookup?id=" + std::to_wstring(numericId) + L"&country=us";
     } else {
+        const std::wstring sf = InferStorefront(jpArtistName, config_.storefront);
         path = L"/search?term=" + UrlEncodeUtf8(jpArtistName) +
-               L"&country=jp&entity=musicArtist&limit=3";
+               L"&country=" + sf + L"&entity=musicArtist&limit=3";
     }
 
     std::string body;
@@ -243,8 +246,10 @@ void CrossRegionLookup::WorkerLoop() {
             cache_.Set(job.jpArtistName, orig, id, NowUnix());
             cache_.Save(cachePath_);
             if (log_) {
+                const std::wstring sf = InferStorefront(job.jpArtistName, config_.storefront);
                 log_(L"lookup resolved \"" + job.jpArtistName + L"\" -> \"" + orig +
-                     L"\" (id=" + std::to_wstring(id) + L", count=" + std::to_wstring(job.frequency) + L")");
+                     L"\" (sf=" + sf + L", id=" + std::to_wstring(id) +
+                     L", count=" + std::to_wstring(job.frequency) + L")");
             }
             if (onUpdated_) onUpdated_(job.jpArtistName, orig);
         } else if (result == LookupStatus::NotFound) {
@@ -269,8 +274,8 @@ void CrossRegionLookup::WorkerLoop() {
             log_(L"lookup error HTTP " + std::to_wstring(status) +
                  L" for \"" + job.jpArtistName + L"\"");
         }
-        // Stay comfortably below Apple's ~20 requests/minute ceiling.
-        sleepInterruptible(3200);
+        // Pace background lookups according to config.ini (default 6000ms) to minimize HTTP 403s.
+        sleepInterruptible(config_.intervalMs);
     }
 }
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AMBetterSearch VERSION 0.2.0 LANGUAGES CXX RC)
+project(AMBetterSearch VERSION 0.3.0 LANGUAGES CXX RC)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "AMBetterSearch supports Windows x64 only")
@@ -56,7 +56,7 @@ add_library(bettersearch_ui SHARED
 add_dependencies(bettersearch_ui generate_winui_projection)
 target_include_directories(bettersearch_ui PRIVATE src "${WINRT_GENERATED_DIR}")
 target_compile_definitions(bettersearch_ui PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(bettersearch_ui PRIVATE advapi32 ole32 uuid runtimeobject windowsapp winhttp)
+target_link_libraries(bettersearch_ui PRIVATE advapi32 ole32 uuid runtimeobject windowsapp winhttp normaliz)
 set_target_properties(bettersearch_ui PROPERTIES OUTPUT_NAME "bettersearch-ui")
 
 add_executable(bettersearch_broker src/Broker.cpp)
@@ -74,6 +74,7 @@ add_executable(bettersearch_normalizer_tests
   src/ArtistCache.cpp
   src/Normalizer.cpp)
 target_include_directories(bettersearch_normalizer_tests PRIVATE src)
+target_link_libraries(bettersearch_normalizer_tests PRIVATE normaliz)
 target_compile_definitions(bettersearch_normalizer_tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 
 if(MSVC)

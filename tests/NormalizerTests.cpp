@@ -63,7 +63,46 @@ int main() {
                 NormalizeForSearch(L"\u3056\u3046\u3043\u30FC\u304F\u3048\u3093\u3069").compact,
                 "Katakana matches Hiragana");
 
-    // 4. Collaboration artist splitting.
+    // 4. Diacritic stripping and global script preservation.
+    ExpectEqual(NormalizeForSearch(L"Beyonc\u00E9").compact,
+                L"beyonce", "Accent folding on Beyonce");
+    ExpectEqual(NormalizeForSearch(L"AV\u012ACI").compact,
+                L"avici", "Macron folding on AVICI");
+    ExpectEqual(NormalizeForSearch(L"Bj\u00F6rk").compact,
+                L"bjork", "Umlaut folding on Bjork");
+    ExpectTrue(NormalizeForSearch(L"\u304C").compact != NormalizeForSearch(L"\u304B").compact,
+               "Japanese dakuten preserved (ga != ka)");
+    ExpectTrue(ContainsHangul(L"\uBE44\uD2C0\uC988"), "Hangul detection on The Beatles KR name");
+    ExpectEqual(NormalizeForSearch(L"\uBE44\uD2C0\uC988").compact,
+                L"\uBE44\uD2C0\uC988", "Hangul syllable preserved");
+
+    // 5. Multi-region script gating and storefront inference.
+    ExpectTrue(NeedsCrossRegionLookup(L"\u30B6\u30FB\u30A6\u30A3\u30FC\u30AF\u30A8\u30F3\u30C9", LookupScriptMode::Auto),
+               "Auto lookup includes katakana");
+    ExpectTrue(NeedsCrossRegionLookup(L"\uBE44\uD2C0\uC988", LookupScriptMode::Auto),
+               "Auto lookup includes Hangul");
+    ExpectTrue(NeedsCrossRegionLookup(L"\u0411\u0438\u0442\u043B\u0437", LookupScriptMode::Auto),
+               "Auto lookup includes Cyrillic");
+    ExpectTrue(!NeedsCrossRegionLookup(L"The Weeknd", LookupScriptMode::Auto),
+               "Auto lookup skips pure ASCII");
+    ExpectTrue(!NeedsCrossRegionLookup(L"\u9673\u5955\u8FC5", LookupScriptMode::Auto),
+               "Auto lookup skips pure Han CJK");
+    ExpectTrue(NeedsCrossRegionLookup(L"\u9673\u5955\u8FC5", LookupScriptMode::AllNonAscii),
+               "AllNonAscii lookup includes Han CJK");
+    ExpectTrue(!NeedsCrossRegionLookup(L"\uBE44\uD2C0\uC988", LookupScriptMode::Katakana),
+               "Katakana mode skips Hangul");
+    ExpectEqual(InferStorefront(L"\u30A2\u30F4\u30A3\u30FC\u30C1\u30FC", L"auto"),
+                L"jp", "Infer jp storefront for katakana");
+    ExpectEqual(InferStorefront(L"\uBE44\uD2C0\uC988", L"auto"),
+                L"kr", "Infer kr storefront for Hangul");
+    ExpectEqual(InferStorefront(L"\u0411\u0438\u0442\u043B\u0437", L"auto"),
+                L"ru", "Infer ru storefront for Cyrillic");
+    ExpectEqual(InferStorefront(L"\u30A2\u30F4\u30A3\u30FC\u30C1\u30FC", L"KR"),
+                L"kr", "Explicit storefront overrides inference");
+    ExpectEqual(SanitizeStorefront(L"jp!"),
+                L"auto", "Invalid storefront falls back to auto");
+
+    // 6. Collaboration artist splitting.
     const auto split1 = SplitArtistNames(
         L"\u30B6\u30FB\u30A6\u30A3\u30FC\u30AF\u30A8\u30F3\u30C9 & \u30A2\u30EA\u30A2\u30CA\u30FB\u30B0\u30E9\u30F3\u30C7");
     ExpectTrue(split1.size() == 2 &&

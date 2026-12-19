@@ -20,12 +20,12 @@ foreach ($name in @('bettersearch-broker', 'AppleMusic', 'AMPLibraryAgent')) {
 }
 Start-Sleep -Seconds 2
 
-$preservedAutoLookup = $null
+$preservedKeys = @{}
 $existingIni = Join-Path $install 'config.ini'
 if (Test-Path -LiteralPath $existingIni -PathType Leaf) {
     foreach ($line in [IO.File]::ReadAllLines($existingIni)) {
-        if ($line -match '^\s*auto_lookup\s*=\s*([01])\s*$') {
-            $preservedAutoLookup = $Matches[1]
+        if ($line -match '^\s*(auto_lookup|storefront|lookup_scripts|lookup_interval_ms|ui_lang)\s*=\s*(.+?)\s*$') {
+            $preservedKeys[$Matches[1]] = $Matches[2]
         }
     }
 }
@@ -38,9 +38,12 @@ if ($LASTEXITCODE -ne 0) { throw "icacls failed: $LASTEXITCODE" }
 foreach ($file in @('bettersearch-broker.exe', 'bettersearch-ui.dll', 'config.ini', 'Install-Mod.ps1', 'Uninstall-Mod.ps1', 'Register-Companion.ps1', 'Uninstall.cmd', 'LICENSE')) {
     Copy-Item -LiteralPath (Join-Path $SourceDirectory $file) -Destination (Join-Path $install $file) -Force
 }
-if ($null -ne $preservedAutoLookup) {
+if ($preservedKeys.Count -gt 0) {
     $iniText = [IO.File]::ReadAllText($existingIni)
-    $iniText = [regex]::Replace($iniText, '(?m)^\s*auto_lookup\s*=[^\r\n]*', "auto_lookup=$preservedAutoLookup")
+    foreach ($k in $preservedKeys.Keys) {
+        $v = $preservedKeys[$k]
+        $iniText = [regex]::Replace($iniText, "(?m)^\s*$k\s*=[^\r\n]*", "$k=$v")
+    }
     [IO.File]::WriteAllText($existingIni, $iniText, [Text.UTF8Encoding]::new($false))
 }
 
@@ -51,7 +54,7 @@ New-Item -Path $uninstallKey -Force | Out-Null
 $uninstallScript = Join-Path $install 'Uninstall-Mod.ps1'
 $cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$uninstallScript`""
 Set-ItemProperty -Path $uninstallKey -Name DisplayName -Value 'AMBetterSearch'
-Set-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value '0.2.0'
+Set-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value '0.3.0'
 Set-ItemProperty -Path $uninstallKey -Name Publisher -Value 'AMBetterSearch'
 Set-ItemProperty -Path $uninstallKey -Name InstallLocation -Value $install
 Set-ItemProperty -Path $uninstallKey -Name UninstallString -Value $cmd

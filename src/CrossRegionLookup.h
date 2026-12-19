@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ArtistCache.h"
+#include "Normalizer.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -22,16 +23,23 @@ struct LookupJob final {
     int retries{0};
 };
 
-// Background JP katakana -> original artist name resolver via Apple's public iTunes API.
-// Uses JP search (which already returns canonical original names at results[0]) or direct
-// US lookup when a numeric artistId is known. Respects ~20 req/min rate limits with 403/429 backoff.
+struct LookupConfig final {
+    bool enabled{true};
+    std::wstring storefront{L"auto"};
+    LookupScriptMode scriptMode{LookupScriptMode::Auto};
+    int intervalMs{6000};
+};
+
+// Background localized -> canonical original artist name resolver via Apple's public iTunes API.
+// Supports any storefront (auto-inferred per script or explicitly configured in config.ini).
+// Respects rate limits with HTTP 403/429 backoff and caches results permanently on disk.
 class CrossRegionLookup final {
 public:
     using LogFn = std::function<void(const std::wstring&)>;
     using UpdatedFn = std::function<void(const std::wstring&, const std::wstring&)>;
 
     CrossRegionLookup(ArtistCache& cache, std::filesystem::path cachePath,
-                      bool enabled, LogFn logFn, UpdatedFn onUpdated);
+                      LookupConfig config, LogFn logFn, UpdatedFn onUpdated);
     ~CrossRegionLookup();
 
     void Enqueue(const std::wstring& jpArtistName, const std::wstring& optionalArtistId = {}, int frequency = 1);
@@ -52,7 +60,7 @@ private:
 
     ArtistCache& cache_;
     std::filesystem::path cachePath_;
-    bool enabled_{true};
+    LookupConfig config_;
     LogFn log_;
     UpdatedFn onUpdated_;
 

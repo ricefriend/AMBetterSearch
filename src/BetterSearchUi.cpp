@@ -82,6 +82,8 @@ std::atomic<bool> g_suppressFilterWrite{};
 
 ambs::ArtistCache g_artistCache;
 std::unique_ptr<ambs::CrossRegionLookup> g_lookup;
+ambs::LookupScriptMode g_scriptMode = ambs::LookupScriptMode::Auto;
+bool g_uiChinese = false;
 
 Microsoft::UI::Dispatching::DispatcherQueue g_dispatcher{nullptr};
 Microsoft::UI::Dispatching::DispatcherQueueTimer g_scanTimer{nullptr};
@@ -509,7 +511,7 @@ void RefreshSnapshotIfNeeded(const Controls::TextBox& filterBox) {
 
     std::unordered_map<std::wstring, ambs::LookupJob> jobsByName;
     auto recordArtist = [&](const std::wstring& name, const std::wstring& id) {
-        if (!ambs::ContainsKatakana(name)) return;
+        if (!ambs::NeedsCrossRegionLookup(name, g_scriptMode)) return;
         auto it = jobsByName.find(name);
         if (it == jobsByName.end()) {
             jobsByName.emplace(name, ambs::LookupJob{name, id, 1, 0});
@@ -547,7 +549,7 @@ void RefreshSnapshotIfNeeded(const Controls::TextBox& filterBox) {
     if (!g_loggedZeroTrackDiag || g_tracks.size() > 0 || itemCount != g_lastZeroLogCount) {
         Log(L"snapshot indexed tracks=" + std::to_wstring(g_tracks.size()) +
             L" itemCount=" + std::to_wstring(itemCount) +
-            L" katakanaArtistsQueued=" + std::to_wstring(queuedCount));
+            L" artistsQueued=" + std::to_wstring(queuedCount));
         if (g_tracks.empty()) {
             g_lastZeroLogCount = itemCount;
             if (!g_loggedZeroTrackDiag && itemCount > 0) {
@@ -710,6 +712,13 @@ void ExecuteSearchAndShow(const std::wstring& rawQuery) {
     std::size_t enhancedCount = 0;
     std::unordered_set<std::wstring> uniqueRewrites;
 
+    const std::wstring normBadge = g_uiChinese ? L"\u7b80\u7e41/\u89c4\u8303\u5339\u914d" : L"Normalized";
+    const std::wstring cjkBadge = g_uiChinese ? L"\u7b80\u7e41\u5339\u914d" : L"Script match";
+    auto pickBadge = [&](std::wstring_view rawField) -> std::wstring {
+        if (ambs::ToSimplifiedChinese(rawField) != rawField) return cjkBadge;
+        return normBadge;
+    };
+
     for (std::size_t i = 0; i < g_tracks.size(); ++i) {
         const auto& t = g_tracks[i];
         int score = 0;
@@ -722,17 +731,17 @@ void ExecuteSearchAndShow(const std::wstring& rawQuery) {
 
         if (t.normTitle.compact == qNorm.compact) {
             score = 100;
-            if (!directRaw) { badge = L"简繁匹配"; rewrite = t.title; }
+            if (!directRaw) { badge = pickBadge(t.title); rewrite = t.title; }
         } else if (t.normArtists.compact == qNorm.compact) {
             score = 95;
-            if (!directRaw) { badge = L"简繁匹配"; rewrite = t.artistsJoined; }
+            if (!directRaw) { badge = pickBadge(t.artistsJoined); rewrite = t.artistsJoined; }
         } else if (t.normTitle.compact.find(qNorm.compact) != std::wstring::npos) {
             score = 80;
-            if (!directRaw) { badge = L"简繁匹配"; rewrite = t.title; }
+            if (!directRaw) { badge = pickBadge(t.title); rewrite = t.title; }
         } else if (t.normArtists.compact.find(qNorm.compact) != std::wstring::npos) {
             score = 75;
             if (!directRaw) {
-                badge = L"简繁匹配";
+                badge = pickBadge(t.artistsJoined);
                 rewrite = t.artistsJoined;
                 for (const auto& ar : t.artists) {
                     if (ambs::NormalizeForSearch(ar.name).compact.find(qNorm.compact) != std::wstring::npos) {
@@ -749,7 +758,7 @@ void ExecuteSearchAndShow(const std::wstring& rawQuery) {
             }
         } else if (t.normAlbum.compact.find(qNorm.compact) != std::wstring::npos) {
             score = 50;
-            if (!directRaw) { badge = L"简繁匹配"; rewrite = t.album; }
+            if (!directRaw) { badge = pickBadge(t.album); rewrite = t.album; }
         }
 
         // Check cross-region JP <-> US original artist mapping.
@@ -797,10 +806,13 @@ void ExecuteSearchAndShow(const std::wstring& rawQuery) {
     EnsurePopupCreated(box);
     PositionAndThemePopup(box);
 
-    g_popupHeader.Text(winrt::hstring(
-        L"BetterSearch \u547d\u4e2d " + std::to_wstring(hits.size()) +
-        L" \u9996\uff08\u539f\u751f\u7b5b\u9009\u4f1a\u6f0f\u6389 " +
-        std::to_wstring(enhancedCount) + L" \u9996\uff09"));
+    const std::wstring headerText = g_uiChinese
+        ? (L"BetterSearch \u547d\u4e2d " + std::to_wstring(hits.size()) +
+           L" \u9996\uff08\u539f\u751f\u7b5b\u9009\u4f1a\u6f0f\u6389 " +
+           std::to_wstring(enhancedCount) + L" \u9996\uff09")
+        : (L"BetterSearch matched " + std::to_wstring(hits.size()) +
+           L" (" + std::to_wstring(enhancedCount) + L" missed by native filter)");
+    g_popupHeader.Text(winrt::hstring(headerText));
 
     if (uniqueRewrites.size() == 1) {
         g_displayedRewriteText = *uniqueRewrites.begin();
@@ -812,9 +824,13 @@ void ExecuteSearchAndShow(const std::wstring& rawQuery) {
                 ++nativeCount;
             }
         }
-        g_rewriteButton.Content(box_value(winrt::hstring(
-            L"\u6309\u300c" + g_displayedRewriteText + L"\u300d\u7b5b\u9009\u539f\u5217\u8868 (" +
-            std::to_wstring(nativeCount > 0 ? nativeCount : hits.size()) + L" \u9996)")));
+        const auto displayCount = nativeCount > 0 ? nativeCount : hits.size();
+        const std::wstring btnText = g_uiChinese
+            ? (L"\u6309\u300c" + g_displayedRewriteText + L"\u300d\u7b5b\u9009\u539f\u5217\u8868 (" +
+               std::to_wstring(displayCount) + L" \u9996)")
+            : (L"Filter native list by \"" + g_displayedRewriteText + L"\" (" +
+               std::to_wstring(displayCount) + L")");
+        g_rewriteButton.Content(box_value(winrt::hstring(btnText)));
         g_rewriteButton.Visibility(Xaml::Visibility::Visible);
     } else {
         g_displayedRewriteText.clear();
@@ -920,19 +936,46 @@ void WalkAndHookFilter(const Xaml::DependencyObject& node, int depth = 0) {
     }
 }
 
-bool ReadAutoLookupSetting() {
-    return GetPrivateProfileIntW(L"bettersearch", L"auto_lookup", 1, g_iniPath.c_str()) != 0;
+std::wstring ReadIniString(const wchar_t* key, const wchar_t* fallback) {
+    wchar_t buf[128]{};
+    GetPrivateProfileStringW(L"bettersearch", key, fallback, buf,
+                             static_cast<DWORD>(std::size(buf)), g_iniPath.c_str());
+    return std::wstring(buf);
+}
+
+bool ResolveChineseUiSetting() {
+    std::wstring lang = ReadIniString(L"ui_lang", L"auto");
+    for (wchar_t& ch : lang) ch = static_cast<wchar_t>(std::towlower(ch));
+    if (lang == L"zh" || lang == L"zh-cn" || lang == L"zh-tw" || lang == L"zh-hk") return true;
+    if (lang == L"en") return false;
+    return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
+}
+
+ambs::LookupConfig ReadLookupConfig() {
+    ambs::LookupConfig cfg;
+    cfg.enabled = GetPrivateProfileIntW(L"bettersearch", L"auto_lookup", 1, g_iniPath.c_str()) != 0;
+    cfg.storefront = ambs::SanitizeStorefront(ReadIniString(L"storefront", L"auto"));
+    cfg.scriptMode = ambs::ParseLookupScriptMode(ReadIniString(L"lookup_scripts", L"auto"));
+    const int rawInterval = static_cast<int>(
+        GetPrivateProfileIntW(L"bettersearch", L"lookup_interval_ms", 6000, g_iniPath.c_str()));
+    cfg.intervalMs = std::clamp(rawInterval, 1500, 60000);
+    return cfg;
 }
 
 DWORD WINAPI InitThread(void*) {
-    Log(L"AMBetterSearch UI v0.2 loaded (delayed safe init)");
+    Log(L"AMBetterSearch UI v0.3.0 loaded (delayed safe init)");
     g_artistCache.Load(g_cachePath);
-    const bool autoLookup = ReadAutoLookupSetting();
-    Log(L"auto_lookup=" + std::to_wstring(autoLookup) +
+    g_uiChinese = ResolveChineseUiSetting();
+    const auto cfg = ReadLookupConfig();
+    g_scriptMode = cfg.scriptMode;
+    Log(L"config auto_lookup=" + std::to_wstring(cfg.enabled) +
+        L" storefront=" + cfg.storefront +
+        L" intervalMs=" + std::to_wstring(cfg.intervalMs) +
+        L" uiLang=" + (g_uiChinese ? L"zh" : L"en") +
         L" cachedEntries=" + std::to_wstring(g_artistCache.SnapshotMap().size()));
 
     g_lookup = std::make_unique<ambs::CrossRegionLookup>(
-        g_artistCache, g_cachePath, autoLookup,
+        g_artistCache, g_cachePath, cfg,
         [](const std::wstring& msg) { Log(msg); },
         [](const std::wstring&, const std::wstring&) {
             if (g_dispatcher) {
