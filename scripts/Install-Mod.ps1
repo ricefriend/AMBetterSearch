@@ -18,6 +18,7 @@ foreach ($name in @('bettersearch-broker', 'AppleMusic', 'AMPLibraryAgent')) {
         $procs | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
     }
 }
+Start-Sleep -Seconds 2
 
 $preservedAutoLookup = $null
 $existingIni = Join-Path $install 'config.ini'

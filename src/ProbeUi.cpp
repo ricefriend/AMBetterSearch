@@ -348,36 +348,53 @@ void WalkAndHookFilter(const Xaml::DependencyObject& node, int depth = 0) {
 }
 
 DWORD WINAPI ProbeInitThread(void*) {
-    Log(L"AMBetterSearch Phase 0b focused probe loaded");
-    for (int attempt = 0; attempt < 120 && !g_stop.load(); ++attempt) {
-        auto window = GetMainWindow();
-        if (window) {
-            auto dq = window.DispatcherQueue();
-            if (dq) {
-                g_dispatcher = dq;
-                dq.TryEnqueue([dq]() noexcept {
-                    try {
-                        Log(L"Probe attached to MainWindow DispatcherQueue");
-                        g_timer = dq.CreateTimer();
-                        g_timer.Interval(std::chrono::seconds(2));
-                        g_timer.IsRepeating(true);
-                        g_timer.Tick([](auto&&, auto&&) noexcept {
-                            try {
-                                if (auto w = GetMainWindow()) {
-                                    if (auto root = w.Content().try_as<Xaml::DependencyObject>()) {
-                                        WalkAndHookFilter(root);
+    Log(L"AMBetterSearch Phase 0b focused probe loaded (delayed safe init)");
+    // Let Apple Music finish opening the library and initializing AMPLibraryAgent
+    // before touching any AMP.Utils WinRT exports.
+    for (int i = 0; i < 60 && !g_stop.load(); ++i) Sleep(100);
+    if (g_stop.load()) return 0;
+
+    const HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(coHr) && coHr != RPC_E_CHANGED_MODE) {
+        Log(L"Probe CoInitializeEx failed hr=" + std::to_wstring(static_cast<std::uint32_t>(coHr)));
+        return 0;
+    }
+
+    bool attached = false;
+    for (int attempt = 0; attempt < 60 && !g_stop.load() && !attached; ++attempt) {
+        HWND hwnd = FindWindowW(L"WinUIDesktopWin32WindowClass", L"Apple Music");
+        if (hwnd && IsWindowVisible(hwnd)) {
+            if (auto window = GetMainWindow()) {
+                if (auto dq = window.DispatcherQueue()) {
+                    g_dispatcher = dq;
+                    auto weakWindow = make_weak(window);
+                    dq.TryEnqueue([dq, weakWindow]() noexcept {
+                        try {
+                            Log(L"Probe attached safely to MainWindow DispatcherQueue");
+                            g_timer = dq.CreateTimer();
+                            g_timer.Interval(std::chrono::seconds(2));
+                            g_timer.IsRepeating(true);
+                            g_timer.Tick([weakWindow](auto&&, auto&&) noexcept {
+                                try {
+                                    if (auto w = weakWindow.get()) {
+                                        if (auto root = w.Content().try_as<Xaml::DependencyObject>()) {
+                                            WalkAndHookFilter(root);
+                                        }
                                     }
-                                }
-                            } catch (...) {}
-                        });
-                        g_timer.Start();
-                    } catch (...) {}
-                });
-                return 0;
+                                } catch (...) {}
+                            });
+                            g_timer.Start();
+                        } catch (...) {}
+                    });
+                    attached = true;
+                    break;
+                }
             }
         }
-        Sleep(250);
+        Sleep(500);
     }
+    if (!attached) Log(L"Probe did not attach to MainWindow");
+    if (SUCCEEDED(coHr)) CoUninitialize();
     return 0;
 }
 
