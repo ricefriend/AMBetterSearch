@@ -1,0 +1,46 @@
+name: Build Setup
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Windows x64 Release
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Download verified WinUI metadata
+        run: ./scripts/Get-WinUIMetadata.ps1 -OutputDirectory "$env:RUNNER_TEMP/bs-winui"
+
+      - name: Build self-contained Setup
+        run: ./scripts/Build-Mod.ps1 -Configuration Release -BuildDirectory "$env:RUNNER_TEMP/bs-build" -WinUIMetadataDirectory "$env:RUNNER_TEMP/bs-winui"
+
+      - name: Run Normalizer unit tests
+        run: |
+          & "$env:RUNNER_TEMP/bs-build/Release/bettersearch_normalizer_tests.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Normalizer tests failed: $LASTEXITCODE" }
+
+      - name: Verify embedded installer payload
+        run: |
+          & "$env:RUNNER_TEMP/bs-build/dist/BetterSearch-Setup.exe" --extract-test
+          if ($LASTEXITCODE -ne 0) { throw "Setup extraction check failed: $LASTEXITCODE" }
+
+      - name: Upload Setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: BetterSearch-Setup-x64
+          path: ${{ runner.temp }}/bs-build/dist/BetterSearch-Setup.exe
+          if-no-files-found: error
+          retention-days: 14
