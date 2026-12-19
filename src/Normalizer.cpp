@@ -24,6 +24,7 @@ bool IsSeparatorChar(wchar_t ch) noexcept {
     if (std::iswspace(ch)) return true;
     switch (ch) {
     case L'\u30FB': // Katakana middle dot ・
+    case L'\uFF65': // Halfwidth katakana middle dot ･
     case L'\u00B7': // Middle dot ·
     case L'\u3000': // Ideographic space
     case L'-':
@@ -136,7 +137,7 @@ NormalizedText NormalizeForSearch(std::wstring_view raw) {
     folded.reserve(step.size());
     bool prevSpace = true;
     for (wchar_t ch : step) {
-        if (ch == L'\u30FB' || ch == L'\u00B7' || ch == L'\u3000' || std::iswspace(ch)) {
+        if (ch == L'\u30FB' || ch == L'\uFF65' || ch == L'\u00B7' || ch == L'\u3000' || std::iswspace(ch)) {
             if (!prevSpace) {
                 folded.push_back(L' ');
                 prevSpace = true;

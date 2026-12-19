@@ -11,7 +11,11 @@ int g_failures = 0;
 
 void ExpectEqual(const std::wstring& actual, const std::wstring& expected, const char* label) {
     if (actual != expected) {
-        std::cerr << "[FAIL] " << label << "\n";
+        std::cerr << "[FAIL] " << label << " actual=[";
+        for (wchar_t ch : actual) std::cerr << std::hex << static_cast<unsigned>(ch) << " ";
+        std::cerr << "] expected=[";
+        for (wchar_t ch : expected) std::cerr << std::hex << static_cast<unsigned>(ch) << " ";
+        std::cerr << "]" << std::dec << "\n";
         ++g_failures;
     } else {
         std::cout << "[PASS] " << label << "\n";
