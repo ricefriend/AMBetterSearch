@@ -30,6 +30,14 @@ struct LookupConfig final {
     int intervalMs{6000};
 };
 
+struct LookupProgress final {
+    std::size_t done{};
+    std::size_t total{};
+    std::size_t pending{};
+    bool rateLimited{};
+    bool enabled{};
+};
+
 // Background localized -> canonical original artist name resolver via Apple's public iTunes API.
 // Supports any storefront (auto-inferred per script or explicitly configured in config.ini).
 // Respects rate limits with HTTP 403/429 backoff and caches results permanently on disk.
@@ -44,6 +52,7 @@ public:
 
     void Enqueue(const std::wstring& jpArtistName, const std::wstring& optionalArtistId = {}, int frequency = 1);
     void EnqueueBatch(std::vector<LookupJob> jobs);
+    LookupProgress GetProgress();
     void Stop();
 
 private:
@@ -68,6 +77,10 @@ private:
     std::condition_variable cv_;
     std::deque<LookupJob> queue_;
     std::unordered_set<std::wstring> seen_;
+    std::size_t totalJobs_{};
+    std::size_t doneJobs_{};
+    bool inFlight_{};
+    bool rateLimited_{};
     std::atomic<bool> stop_{};
     std::thread worker_;
 };

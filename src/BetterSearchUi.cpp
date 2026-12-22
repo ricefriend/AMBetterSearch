@@ -483,14 +483,7 @@ Controls::ListViewBase FindPlaylistListView(const Xaml::DependencyObject& node,
     return best;
 }
 
-void RefreshSnapshotIfNeeded(const Controls::TextBox& filterBox) {
-    if (!filterBox) return;
-    Xaml::DependencyObject page{nullptr};
-    auto cur = filterBox.try_as<Xaml::DependencyObject>();
-    for (int depth = 0; depth < 40 && cur; ++depth) {
-        if (cur.try_as<Controls::Page>()) { page = cur; break; }
-        cur = Media::VisualTreeHelper::GetParent(cur);
-    }
+void RefreshSnapshotFromPage(const Xaml::DependencyObject& page, bool filterEmpty) {
     if (!page) return;
     Controls::ListViewBase lv{nullptr};
     std::uint32_t itemCount = 0;
@@ -498,7 +491,6 @@ void RefreshSnapshotIfNeeded(const Controls::TextBox& filterBox) {
     if (!lv) return;
 
     const auto lvId = reinterpret_cast<std::uintptr_t>(winrt::get_abi(lv));
-    const bool filterEmpty = filterBox.Text().empty();
     const bool needRebuild = (lvId != g_activeListViewId) ||
                              (itemCount > g_tracks.size()) ||
                              (filterEmpty && itemCount != g_tracks.size());
@@ -552,7 +544,7 @@ void RefreshSnapshotIfNeeded(const Controls::TextBox& filterBox) {
             L" artistsQueued=" + std::to_wstring(queuedCount));
         if (g_tracks.empty()) {
             g_lastZeroLogCount = itemCount;
-            if (!g_loggedZeroTrackDiag && itemCount > 0) {
+            if (!g_loggedZeroTrackDiag && itemCount > 5) {
                 g_loggedZeroTrackDiag = true;
                 const std::uint32_t diagN = std::min<std::uint32_t>(2, itemCount);
                 for (std::uint32_t i = 0; i < diagN; ++i) {
@@ -571,6 +563,17 @@ void RefreshSnapshotIfNeeded(const Controls::TextBox& filterBox) {
                 L"\" album=\"" + g_tracks[i].album + L"\"");
         }
     }
+}
+
+void RefreshSnapshotIfNeeded(const Controls::TextBox& filterBox) {
+    if (!filterBox) return;
+    Xaml::DependencyObject page{nullptr};
+    auto cur = filterBox.try_as<Xaml::DependencyObject>();
+    for (int depth = 0; depth < 40 && cur; ++depth) {
+        if (cur.try_as<Controls::Page>()) { page = cur; break; }
+        cur = Media::VisualTreeHelper::GetParent(cur);
+    }
+    RefreshSnapshotFromPage(page, filterBox.Text().empty());
 }
 
 void EnsurePopupCreated(const Controls::TextBox& anchor) {
@@ -687,8 +690,22 @@ void ExecuteSearchAndShow(const std::wstring& rawQuery) {
     }
 
     RefreshSnapshotIfNeeded(box);
+    const auto progress = g_lookup ? g_lookup->GetProgress() : ambs::LookupProgress{};
     if (g_tracks.empty()) {
-        HidePopup();
+        if (rawQuery.size() >= 2) {
+            EnsurePopupCreated(box);
+            PositionAndThemePopup(box);
+            g_popupHeader.Text(winrt::hstring(g_uiChinese
+                ? L"BetterSearch \u00B7 \u6b63\u5728\u7d22\u5f15\u5f53\u524d\u6b4c\u5355\uff0c\u8bf7\u7a0d\u5019\u2026"
+                : L"BetterSearch \u00B7 Indexing playlist\u2026"));
+            g_rewriteButton.Visibility(Xaml::Visibility::Collapsed);
+            g_resultsList.Visibility(Xaml::Visibility::Collapsed);
+            g_displayedHits.clear();
+            g_displayedRewriteText.clear();
+            g_popup.IsOpen(true);
+        } else {
+            HidePopup();
+        }
         return;
     }
 
@@ -791,8 +808,32 @@ void ExecuteSearchAndShow(const std::wstring& rawQuery) {
         hits.push_back({i, score, missed, rewrite, badge});
     }
 
-    // Only pop up when BetterSearch actually found matches Apple Music's literal filter misses.
+    // Only show results when BetterSearch found tracks the native filter misses.
+    // While background artist lookups are still running, show a compact status line
+    // so users know the plugin is active and can see lookup progress.
     if (enhancedCount == 0) {
+        if (rawQuery.size() >= 2 && progress.enabled && progress.pending > 0) {
+            EnsurePopupCreated(box);
+            PositionAndThemePopup(box);
+            const std::wstring ratio = std::to_wstring(progress.done) + L"/" + std::to_wstring(progress.total);
+            std::wstring statusText;
+            if (g_uiChinese) {
+                statusText = progress.rateLimited
+                    ? (L"BetterSearch \u00B7 \u6b63\u5728\u540e\u53f0\u89e3\u6790\u827a\u4eba\u522b\u540d (" + ratio + L"\uff0c\u89e6\u53d1\u63a5\u53e3\u9650\u901f\uff0c\u9000\u907f\u7b49\u5f85\u4e2d)")
+                    : (L"BetterSearch \u00B7 \u6b63\u5728\u540e\u53f0\u89e3\u6790\u827a\u4eba\u522b\u540d (" + ratio + L")\u2026");
+            } else {
+                statusText = progress.rateLimited
+                    ? (L"BetterSearch \u00B7 Resolving artists (" + ratio + L", rate-limited, backing off\u2026)")
+                    : (L"BetterSearch \u00B7 Resolving artists (" + ratio + L")\u2026");
+            }
+            g_popupHeader.Text(winrt::hstring(statusText));
+            g_rewriteButton.Visibility(Xaml::Visibility::Collapsed);
+            g_resultsList.Visibility(Xaml::Visibility::Collapsed);
+            g_displayedHits.clear();
+            g_displayedRewriteText.clear();
+            g_popup.IsOpen(true);
+            return;
+        }
         HidePopup();
         return;
     }
@@ -805,13 +846,26 @@ void ExecuteSearchAndShow(const std::wstring& rawQuery) {
 
     EnsurePopupCreated(box);
     PositionAndThemePopup(box);
+    g_resultsList.Visibility(Xaml::Visibility::Visible);
 
-    const std::wstring headerText = g_uiChinese
+    std::wstring headerText = g_uiChinese
         ? (L"BetterSearch \u547d\u4e2d " + std::to_wstring(hits.size()) +
            L" \u9996\uff08\u539f\u751f\u7b5b\u9009\u4f1a\u6f0f\u6389 " +
            std::to_wstring(enhancedCount) + L" \u9996\uff09")
         : (L"BetterSearch matched " + std::to_wstring(hits.size()) +
            L" (" + std::to_wstring(enhancedCount) + L" missed by native filter)");
+    if (progress.enabled && progress.pending > 0) {
+        const std::wstring ratio = std::to_wstring(progress.done) + L"/" + std::to_wstring(progress.total);
+        if (g_uiChinese) {
+            headerText += progress.rateLimited
+                ? (L" \u00B7 \u9650\u901f\u7b49\u5f85 " + ratio)
+                : (L" \u00B7 \u540e\u53f0\u89e3\u6790 " + ratio);
+        } else {
+            headerText += progress.rateLimited
+                ? (L" \u00B7 rate-limited " + ratio)
+                : (L" \u00B7 resolving " + ratio);
+        }
+    }
     g_popupHeader.Text(winrt::hstring(headerText));
 
     if (uniqueRewrites.size() == 1) {
@@ -886,8 +940,19 @@ void ScheduleDebouncedSearch(const std::wstring& text) {
     g_debounceTimer.Start();
 }
 
-void WalkAndHookFilter(const Xaml::DependencyObject& node, int depth = 0) {
+void WalkAndHookFilter(const Xaml::DependencyObject& node, bool insidePage = false, int depth = 0) {
     if (!node || depth > 120) return;
+    if (!insidePage && node.try_as<Controls::Page>()) {
+        const auto cls = std::wstring(winrt::get_class_name(node));
+        if (cls.find(L"AMP.UI.Views.ContentPage") != std::wstring::npos) {
+            insidePage = true;
+            // Pre-index playlist tracks as soon as ContentPage is visible so
+            // background artist lookups start before the user clicks Filter.
+            bool filterEmpty = true;
+            if (auto box = g_activeFilterBox.get()) filterEmpty = box.Text().empty();
+            RefreshSnapshotFromPage(node, filterEmpty);
+        }
+    }
     if (auto tb = node.try_as<Controls::TextBox>()) {
         if (std::wstring(tb.Name()) == L"FilterTextBox") {
             const auto id = reinterpret_cast<std::uintptr_t>(winrt::get_abi(tb));
@@ -932,7 +997,7 @@ void WalkAndHookFilter(const Xaml::DependencyObject& node, int depth = 0) {
     }
     const int count = Media::VisualTreeHelper::GetChildrenCount(node);
     for (int i = 0; i < count; ++i) {
-        WalkAndHookFilter(Media::VisualTreeHelper::GetChild(node, i), depth + 1);
+        WalkAndHookFilter(Media::VisualTreeHelper::GetChild(node, i), insidePage, depth + 1);
     }
 }
 
@@ -963,7 +1028,7 @@ ambs::LookupConfig ReadLookupConfig() {
 }
 
 DWORD WINAPI InitThread(void*) {
-    Log(L"AMBetterSearch UI v0.3.1 loaded (delayed safe init)");
+    Log(L"AMBetterSearch UI v0.3.2 loaded (delayed safe init)");
     g_artistCache.Load(g_cachePath);
     g_uiChinese = ResolveChineseUiSetting();
     const auto cfg = ReadLookupConfig();

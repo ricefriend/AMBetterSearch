@@ -25,6 +25,6 @@ if (Test-Path -LiteralPath $InstallDirectory) {
     Remove-Item -LiteralPath $InstallDirectory -Recurse -Force -ErrorAction SilentlyContinue
 }
 if ($wasRunning -and -not $NoRestart) {
-    Start-Process -FilePath "$env:WINDIR\explorer.exe" -ArgumentList 'shell:AppsFolder\AppleInc.AppleMusicWin_nzyj5cx40ttqa!App'
+    Start-Process -FilePath 'shell:AppsFolder\AppleInc.AppleMusicWin_nzyj5cx40ttqa!App'
 }
 Write-Output "AMBetterSearch uninstalled."

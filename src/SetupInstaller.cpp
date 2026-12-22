@@ -72,6 +72,7 @@ int RunScript(const fs::path& dir, const wchar_t* scriptName, const wchar_t* ext
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) {
+        std::wcerr << L"[FAILED] Could not launch powershell.exe (error " << GetLastError() << L").\n";
         return 1;
     }
     WaitForSingleObject(pi.hProcess, INFINITE);
@@ -82,15 +83,42 @@ int RunScript(const fs::path& dir, const wchar_t* scriptName, const wchar_t* ext
     return static_cast<int>(code);
 }
 
+void PrintResultBanner(bool install, int rc) {
+    std::wcout << L"\n========================================\n";
+    if (rc == 0) {
+        if (install) {
+            std::wcout << L"[SUCCESS] AMBetterSearch v0.3.2 installed.\n"
+                       << L"Folder: C:\\Users\\Public\\AMBetterSearch\n"
+                       << L"Logs:   broker.log / bettersearch.log\n"
+                       << L"Next:   Open Apple Music and enter a playlist.\n"
+                       << L"        Offline CJK/kanji/accent matching works immediately.\n"
+                       << L"        Localized artists resolve automatically in the background.\n";
+        } else {
+            std::wcout << L"[SUCCESS] AMBetterSearch uninstalled.\n";
+        }
+    } else {
+        std::wcout << L"[FAILED] " << (install ? L"Install" : L"Uninstall")
+                   << L" failed (exit code " << rc << L").\n"
+                   << L"Please review the error messages above.\n";
+    }
+    std::wcout << L"========================================\n" << std::flush;
+}
+
+void WaitForEnter() {
+    std::wcout << L"Press Enter to exit..." << std::flush;
+    std::wstring dummy;
+    std::getline(std::wcin, dummy);
+}
+
 int DoOperation(bool install) {
     fs::path dir;
     if (!CreateTempDir(dir)) {
-        std::wcerr << L"Failed to create temp directory.\n";
+        std::wcerr << L"[FAILED] Failed to create temp directory (error " << GetLastError() << L").\n";
         return 1;
     }
     if (!ExtractAll(dir)) {
         RemoveTempDir(dir);
-        std::wcerr << L"Failed to extract embedded resources.\n";
+        std::wcerr << L"[FAILED] Failed to extract embedded resources.\n";
         return 1;
     }
     const std::wstring args = install
@@ -98,6 +126,7 @@ int DoOperation(bool install) {
         : L"";
     const int rc = RunScript(dir, install ? L"Install-Mod.ps1" : L"Uninstall-Mod.ps1", args.c_str());
     RemoveTempDir(dir);
+    PrintResultBanner(install, rc);
     return rc;
 }
 
@@ -122,10 +151,20 @@ int wmain(int argc, wchar_t** argv) {
         }
         return 2;
     }
-    std::wcout << L"AMBetterSearch Setup\n1. Install/Upgrade\n2. Uninstall\n0. Exit\nSelect: " << std::flush;
+    std::wcout << L"AMBetterSearch v0.3.2 Setup\n"
+               << L"1. Install / Upgrade\n"
+               << L"2. Uninstall\n"
+               << L"0. Exit\n"
+               << L"Select: " << std::flush;
     std::wstring choice;
     if (!std::getline(std::wcin, choice)) return 1;
-    if (choice == L"1") return DoOperation(true);
-    if (choice == L"2") return DoOperation(false);
-    return 0;
+    int rc = 0;
+    if (choice == L"1") {
+        rc = DoOperation(true);
+        WaitForEnter();
+    } else if (choice == L"2") {
+        rc = DoOperation(false);
+        WaitForEnter();
+    }
+    return rc;
 }

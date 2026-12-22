@@ -128,6 +128,7 @@ void CrossRegionLookup::Enqueue(const std::wstring& jpArtistName, const std::wst
         std::lock_guard lock(mutex_);
         if (!seen_.insert(jpArtistName).second) return;
         queue_.push_back(LookupJob{jpArtistName, optionalArtistId, frequency, 0});
+        ++totalJobs_;
     }
     cv_.notify_one();
 }
@@ -146,6 +147,7 @@ void CrossRegionLookup::EnqueueBatch(std::vector<LookupJob> jobs) {
             if (cache_.HasFreshEntry(job.jpArtistName, now)) continue;
             if (!seen_.insert(job.jpArtistName).second) continue;
             queue_.push_back(std::move(job));
+            ++totalJobs_;
             added = true;
         }
         if (added) {
@@ -155,6 +157,17 @@ void CrossRegionLookup::EnqueueBatch(std::vector<LookupJob> jobs) {
         }
     }
     if (added) cv_.notify_one();
+}
+
+LookupProgress CrossRegionLookup::GetProgress() {
+    std::lock_guard lock(mutex_);
+    LookupProgress p;
+    p.done = doneJobs_;
+    p.total = totalJobs_;
+    p.pending = queue_.size() + (inFlight_ ? 1 : 0);
+    p.rateLimited = rateLimited_;
+    p.enabled = config_.enabled;
+    return p;
 }
 
 CrossRegionLookup::LookupStatus CrossRegionLookup::ResolveArtist(const std::wstring& jpArtistName,
@@ -235,8 +248,14 @@ void CrossRegionLookup::WorkerLoop() {
             if (stop_.load()) break;
             job = std::move(queue_.front());
             queue_.pop_front();
+            inFlight_ = true;
         }
-        if (cache_.HasFreshEntry(job.jpArtistName, NowUnix())) continue;
+        if (cache_.HasFreshEntry(job.jpArtistName, NowUnix())) {
+            std::lock_guard lock(mutex_);
+            inFlight_ = false;
+            ++doneJobs_;
+            continue;
+        }
 
         std::wstring orig;
         std::uint64_t id = 0;
@@ -245,6 +264,12 @@ void CrossRegionLookup::WorkerLoop() {
         if (result == LookupStatus::Resolved) {
             cache_.Set(job.jpArtistName, orig, id, NowUnix());
             cache_.Save(cachePath_);
+            {
+                std::lock_guard lock(mutex_);
+                inFlight_ = false;
+                rateLimited_ = false;
+                ++doneJobs_;
+            }
             if (log_) {
                 const std::wstring sf = InferStorefront(job.jpArtistName, config_.storefront);
                 log_(L"lookup resolved \"" + job.jpArtistName + L"\" -> \"" + orig +
@@ -255,24 +280,47 @@ void CrossRegionLookup::WorkerLoop() {
         } else if (result == LookupStatus::NotFound) {
             cache_.Set(job.jpArtistName, L"", id, NowUnix());
             cache_.Save(cachePath_);
+            {
+                std::lock_guard lock(mutex_);
+                inFlight_ = false;
+                rateLimited_ = false;
+                ++doneJobs_;
+            }
             if (log_) {
                 log_(L"lookup no alias for \"" + job.jpArtistName + L"\" (id=" + std::to_wstring(id) + L")");
             }
+            if (onUpdated_) onUpdated_(job.jpArtistName, L"");
         } else if (result == LookupStatus::RateLimited) {
             if (log_) {
                 log_(L"lookup rate-limited HTTP " + std::to_wstring(status) +
                      L" for \"" + job.jpArtistName + L"\"; backing off 60s");
             }
-            if (job.retries < 3) {
-                ++job.retries;
+            {
                 std::lock_guard lock(mutex_);
-                queue_.push_front(std::move(job));
+                inFlight_ = false;
+                rateLimited_ = true;
+                if (job.retries < 3) {
+                    ++job.retries;
+                    queue_.push_front(std::move(job));
+                } else {
+                    ++doneJobs_;
+                }
             }
+            if (onUpdated_) onUpdated_(L"", L"");
             sleepInterruptible(60000);
             continue;
-        } else if (log_) {
-            log_(L"lookup error HTTP " + std::to_wstring(status) +
-                 L" for \"" + job.jpArtistName + L"\"");
+        } else {
+            {
+                std::lock_guard lock(mutex_);
+                inFlight_ = false;
+                rateLimited_ = false;
+                ++doneJobs_;
+            }
+            if (log_) {
+                log_(L"lookup error HTTP " + std::to_wstring(status) +
+                     L" for \"" + job.jpArtistName + L"\"");
+            }
+            if (onUpdated_) onUpdated_(L"", L"");
         }
         // Pace background lookups according to config.ini (default 6000ms) to minimize HTTP 403s.
         sleepInterruptible(config_.intervalMs);

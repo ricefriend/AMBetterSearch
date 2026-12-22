@@ -27,26 +27,36 @@ AMBetterSearch 是一个面向 **Windows 版 Apple Music** 的轻量独立增强
 
 1. **只注入 UI 进程**：伴随进程在 `AppleMusic.exe` 启动时将 `bettersearch-ui.dll` 仅注入到 `AppleMusic.exe` 界面进程，绝不注入 `AMPLibraryAgent.exe`，不修改音频链路或 Apple Music 安装目录。
 2. **延迟安全挂载**：等待 Apple Music 完成资料库加载并显示主窗口后再调用 WinUI 接口，避免启动竞态导致的资料库报错（如错误代码 `9039`）。
-3. **当前歌单内存快照**：打开歌单并展开原生筛选框时，在内存中索引当前 `ListView` 的全部曲目（不分页漏歌）。
+3. **打开歌单即自动预索引**：进入任意歌单（`ContentPage`）后，AMBetterSearch 就会自动在内存中索引该歌单的 `ListView` 并提前开始后台反查——**不再需要先点开筛选框才开始预热**。
 4. **离线规范化 + 低频跨区反查**：
-   - 简繁中文、假名、全半角与变音符号折叠全部在本地完成，零第三方词典依赖；
+   - 简繁中文、日文异体汉字、假名、全半角与变音符号折叠全部在本地完成，零第三方词典依赖；
    - 需要跨区反查的非拉丁艺人按**歌单内出现频次从高到低**排队（常听的歌手最先解析），直接请求苹果公开的 `itunes.apple.com` Search API，每个艺人仅发 1 次请求，遇到 `HTTP 403`/`429` 自动退避 60 秒重试，并永久缓存到 `artist_cache.json`。
-5. **原生优先弹窗**：仅当增强匹配发现了**原生筛选会漏掉的歌曲**时，才会在 `FilterTextBox` 正下方右对齐弹出 WinUI 3 悬浮框；可一键把原列表改写为正确拼写，也可点击任意单行直接定位到该歌曲。
+5. **原生优先弹窗 + 实时查询进度**：发现**原生筛选会漏掉的歌曲**时，在 `FilterTextBox` 正下方右对齐弹出 WinUI 3 悬浮框；当后台仍有待解析艺人时，输入 2 个及以上字符会显示一行简洁进度提示（如 `BetterSearch · 正在后台解析艺人别名 (12/353)…` 或触发限速退避提示），既能一眼确认插件已正常工作，也能看到进度。全部解析完成后，无额外漏歌时保持完全静默。
 
 ## 安装与升级
 
 1. 从 [GitHub Releases](https://github.com/ricefriend/AMBetterSearch/releases/latest) 下载最新的 `BetterSearch-Setup.exe`（或按下方步骤自行编译）。
-2. 执行：
-
-```powershell
-.\BetterSearch-Setup.exe --install
-```
+2. 任选一种方式运行：
+   - **双击运行**：输入 `1` 回车，安装完成后窗口不会自动闪退，会明确显示 **`[SUCCESS]`** 或 **`[FAILED (exit code N)]`** 汇总与自检结果，按回车退出。
+   - **命令行 / PowerShell**：
+     ```powershell
+     .\BetterSearch-Setup.exe --install
+     ```
 
 安装器会：
+- 检查本机 Apple Music 版本（若与已验证的 `1.1795.14598.0` 不同会给出提醒）并检测 `Microsoft-Windows-AppModel-Runtime/Admin` 事件触发通道是否启用；
 - 部署到 `C:\Users\Public\AMBetterSearch`；
 - 注册当前用户的计划任务 `AMBetterSearch-Companion-<SID>`，随 `AppleMusic.exe` 启动自动拉起（普通用户权限）；
 - 升级时自动保留已有的 `config.ini` 设置和 `artist_cache.json` 缓存；
-- 若安装前 Apple Music 正在运行，完成后自动重启。
+- 若安装前 Apple Music 正在运行，重启后会等待 4 秒验证 `bettersearch-broker.exe` 是否自动拉起；若事件触发器没生效，会自动兜底拉起一次并给出提示。
+
+## 5 秒验证是否生效
+
+1. 安装结束时确认看到 **`[SUCCESS] AMBetterSearch v0.3.2 installed.`**。
+2. 打开 Apple Music 并进入一个歌单，等待约 8–10 秒完成延迟安全挂载，然后展开右上角**筛选框**。
+3. **先测离线立即可见的词**（不用等联网反查）：例如搜 `陈奕迅`（命中 `陳奕迅`）、`樱`（命中 `桜`）、`黑`（命中 `黒`）或 `beyonce`（命中 `Beyoncé`）。
+4. 在新电脑（空缓存）上搜需要跨区反查的片假名歌手（如 `weeknd` → `ザ・ウィークエンド`）时，输入 2 个以上字符就会看到实时解析进度（`已完成/总数`）。
+5. 如果依然没弹出任何提示，直接查看 `C:\Users\Public\AMBetterSearch\broker.log`（现已记录注入失败的具体步骤和 `GetLastError()` 错误码）与 `bettersearch.log`。
 
 ## 配置说明
 

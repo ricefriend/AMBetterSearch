@@ -117,16 +117,26 @@ bool IsModuleLoaded(DWORD pid, const wchar_t* moduleName) {
     return found;
 }
 
-bool InjectDll(DWORD pid, const std::filesystem::path& dllPath) {
+bool InjectDll(DWORD pid, const std::filesystem::path& dllPath, std::wstring& outError) {
+    outError.clear();
     HANDLE proc = OpenProcess(PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION |
                               PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ,
                               FALSE, pid);
-    if (!proc) return false;
+    if (!proc) {
+        outError = L"OpenProcess err=" + std::to_wstring(GetLastError());
+        return false;
+    }
     const std::wstring path = dllPath.wstring();
     const SIZE_T bytes = (path.size() + 1) * sizeof(wchar_t);
     void* remote = VirtualAllocEx(proc, nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    if (!remote || !WriteProcessMemory(proc, remote, path.c_str(), bytes, nullptr)) {
-        if (remote) VirtualFreeEx(proc, remote, 0, MEM_RELEASE);
+    if (!remote) {
+        outError = L"VirtualAllocEx err=" + std::to_wstring(GetLastError());
+        CloseHandle(proc);
+        return false;
+    }
+    if (!WriteProcessMemory(proc, remote, path.c_str(), bytes, nullptr)) {
+        outError = L"WriteProcessMemory err=" + std::to_wstring(GetLastError());
+        VirtualFreeEx(proc, remote, 0, MEM_RELEASE);
         CloseHandle(proc);
         return false;
     }
@@ -134,13 +144,22 @@ bool InjectDll(DWORD pid, const std::filesystem::path& dllPath) {
         GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "LoadLibraryW"));
     HANDLE thread = loadLibrary ? CreateRemoteThread(proc, nullptr, 0, loadLibrary, remote, 0, nullptr) : nullptr;
     if (!thread) {
+        outError = L"CreateRemoteThread err=" + std::to_wstring(GetLastError());
         VirtualFreeEx(proc, remote, 0, MEM_RELEASE);
         CloseHandle(proc);
         return false;
     }
     const DWORD wait = WaitForSingleObject(thread, 10000);
     DWORD exitCode{};
-    const bool ok = (wait == WAIT_OBJECT_0) && GetExitCodeThread(thread, &exitCode) && exitCode != 0;
+    const bool gotExit = (wait == WAIT_OBJECT_0) && GetExitCodeThread(thread, &exitCode);
+    const bool ok = gotExit && exitCode != 0;
+    if (!ok) {
+        if (wait != WAIT_OBJECT_0) {
+            outError = L"WaitForSingleObject wait=" + std::to_wstring(wait) + L" err=" + std::to_wstring(GetLastError());
+        } else {
+            outError = L"LoadLibraryW returned 0 (check AV or DLL dependencies)";
+        }
+    }
     CloseHandle(thread);
     if (wait == WAIT_OBJECT_0) VirtualFreeEx(proc, remote, 0, MEM_RELEASE);
     CloseHandle(proc);
@@ -192,6 +211,7 @@ int wmain() {
 
     DWORD boundPid = 0;
     HANDLE boundProc = nullptr;
+    int injectFailures = 0;
     const ULONGLONG bindDeadline = GetTickCount64() + 15000;
 
     for (;;) {
@@ -202,6 +222,7 @@ int wmain() {
                 CloseHandle(boundProc);
                 boundProc = nullptr;
                 boundPid = 0;
+                injectFailures = 0;
                 const DWORD replacement = FindNewestAppleMusicHost(lostPid);
                 if (replacement) {
                     boundProc = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, replacement);
@@ -221,6 +242,7 @@ int wmain() {
                 boundProc = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, candidate);
                 if (boundProc) {
                     boundPid = candidate;
+                    injectFailures = 0;
                     Log(L"bound to AppleMusic host pid=" + std::to_wstring(boundPid));
                 }
             } else if (GetTickCount64() >= bindDeadline) {
@@ -229,11 +251,19 @@ int wmain() {
             }
         }
 
-        if (boundPid && std::filesystem::exists(uiDll) &&
+        if (boundPid && injectFailures < 3 && std::filesystem::exists(uiDll) &&
             !IsModuleLoaded(boundPid, L"bettersearch-ui.dll")) {
-            const bool ok = InjectDll(boundPid, uiDll);
-            Log(L"injected bettersearch-ui.dll into pid=" + std::to_wstring(boundPid) +
-                L" ok=" + std::to_wstring(ok));
+            std::wstring err;
+            const bool ok = InjectDll(boundPid, uiDll, err);
+            if (ok) {
+                injectFailures = 0;
+                Log(L"injected bettersearch-ui.dll into pid=" + std::to_wstring(boundPid) + L" ok=1");
+            } else {
+                ++injectFailures;
+                Log(L"injected bettersearch-ui.dll into pid=" + std::to_wstring(boundPid) +
+                    L" ok=0 attempt=" + std::to_wstring(injectFailures) + L" " + err);
+                Sleep(1500);
+            }
         }
         Sleep(250);
     }

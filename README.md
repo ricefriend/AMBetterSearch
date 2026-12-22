@@ -27,26 +27,36 @@ On a 1,318-track Favorites playlist (Japanese storefront):
 
 1. **Non-invasive UI attachment**: A small companion broker launches on `AppleMusic.exe` startup and injects `bettersearch-ui.dll` into the **UI process only** — never `AMPLibraryAgent.exe`, never audio APIs, and never Apple Music installation files.
 2. **Delayed safe initialization**: Waits until Apple Music finishes opening its library and displays `MainWindow` before accessing WinUI exports, preventing startup race errors (such as library error `9039`).
-3. **In-memory playlist snapshot**: When you open a playlist and expand its native filter box, AMBetterSearch indexes the currently opened `ListView` items in memory.
+3. **Automatic playlist pre-indexing**: As soon as you open a playlist (`ContentPage`), AMBetterSearch indexes its `ListView` tracks in memory and begins resolving eligible artists in the background — you do not need to click Filter first to start warming up.
 4. **Offline normalization + polite cross-region lookup**:
-   - Simplified/Traditional Chinese, kana, fullwidth/halfwidth, and Latin diacritic matching run 100% locally with zero external libraries.
+   - Simplified/Traditional Chinese, Japanese kanji variants, kana, fullwidth/halfwidth, and Latin diacritic matching run 100% locally with zero external libraries.
    - Eligible non-Latin artist names are queued **by track frequency** (artists with the most songs in your playlist resolve first) and queried against Apple's public `itunes.apple.com` Search API in the background, one request per artist, with HTTP `403`/`429` backoff and permanent local caching in `artist_cache.json`.
-5. **Native-first popup**: A themed WinUI 3 popup opens right-aligned below `FilterTextBox` **only** when AMBetterSearch finds tracks that the native filter would miss. Click the top button to apply the canonical spelling to Apple Music's native list, or click any row to jump straight to that song.
+5. **Native-first popup with live progress**: A themed WinUI 3 popup opens right-aligned below `FilterTextBox` when AMBetterSearch finds tracks that the native filter would miss. While background lookups are still running, typing 2+ characters shows a compact progress line (e.g., `BetterSearch · Resolving artists (12/353)…` or `rate-limited, backing off…`) so you can tell immediately that the plugin is active and see progress. Once lookups finish, it stays completely silent unless extra matches are found.
 
 ## Installation & Updates
 
 1. Download `BetterSearch-Setup.exe` from the [latest GitHub Release](https://github.com/ricefriend/AMBetterSearch/releases/latest) (or build from source below).
-2. Run:
-
-```powershell
-.\BetterSearch-Setup.exe --install
-```
+2. Run it in either way:
+   - **Double-click**: enter `1` and press Enter. The window stays open until you press Enter and displays `[SUCCESS]` or `[FAILED (exit code N)]` together with environment checks (Apple Music version, event-trigger channel, and broker launch check).
+   - **PowerShell / CLI**:
+     ```powershell
+     .\BetterSearch-Setup.exe --install
+     ```
 
 The installer:
+- Checks your installed Apple Music version (warns if different from the verified `1.1795.14598.0` baseline) and checks whether the `Microsoft-Windows-AppModel-Runtime/Admin` event trigger channel is enabled.
 - Installs to `C:\Users\Public\AMBetterSearch`.
 - Registers the per-user scheduled task `AMBetterSearch-Companion-<SID>` triggered on `AppleMusic.exe` launch (standard user privileges).
 - Preserves your existing `config.ini` settings and `artist_cache.json` across upgrades.
-- Restarts Apple Music automatically if it was running.
+- Restarts Apple Music if it was running, verifies `bettersearch-broker.exe` started within 4 seconds, and falls back to launching the broker manually if the event trigger did not fire.
+
+## Quick Verification (How to Tell It Is Working)
+
+1. Confirm you saw **`[SUCCESS] AMBetterSearch v0.3.2 installed.`** at the end of setup.
+2. Open Apple Music, enter a playlist, wait ~8–10 seconds for delayed safe initialization, and expand the playlist **Filter** icon (top right).
+3. Test an **instant offline query** first (no waiting for `itunes.apple.com`): e.g. `陈奕迅` against `陳奕迅`, `樱` against `桜`, `黑` against `黒`, or `beyonce` against `Beyoncé`.
+4. For localized non-Latin artists (like `weeknd` → `ザ・ウィークエンド`) on a fresh install with an empty cache, type 2+ characters to see the live lookup progress counter (`done/total`).
+5. If nothing pops up, inspect `C:\Users\Public\AMBetterSearch\broker.log` (now includes exact `GetLastError()` injection failure details) and `bettersearch.log`.
 
 ## Configuration
 
